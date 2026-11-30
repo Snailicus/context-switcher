@@ -21,7 +21,7 @@ A minimal, zero-runtime-dependency CLI for managing versioned, switchable Claude
 - **Target OS:** Linux (built and tested on Arch Linux)
 - **Python 3.12+**
 - **[`uv`](https://docs.astral.sh/uv/)** (manages the virtualenv and CLI scripts; `ccenv` itself uses **Python stdlib only** — zero third-party runtime dependencies; `pytest` and `ruff` are dev-only)
-- **Optional (Linux Keyring):** `libsecret` (`secret-tool`) with an active Freedesktop Secret Service daemon (e.g., `gnome-keyring` on Arch Linux). If `secret-tool` is unavailable or you are in CI/headless mode, `ccenv` automatically falls back to `CCENV_SECRET_<UPPER_NAME>` environment variables.
+- **Secrets:** supplied through `CCENV_SECRET_<UPPER_NAME>` environment variables. No keyring, daemon, or extra package is required.
 
 ## 5-Minute Quickstart
 
@@ -49,27 +49,18 @@ Alternatively, point directly at the repo's browsable reference profiles with ex
 uv run ccenv --profiles-dir ./profiles --target-dir ./.sandbox_claude status
 ```
 
-### 3. Provide secrets (pick either method)
+### 3. Provide secrets
 
-The bundled `devops` profile requires `${SECRET:jenkins_api_token}` and `frontend` requires `${SECRET:figma_access_token}`. Never put real tokens in profile files.
-
-**Option A — Portable environment variables (fastest for sandbox, CI, or headless shells):**
+The bundled `devops` profile requires `${SECRET:jenkins_api_token}` and `frontend` requires `${SECRET:figma_access_token}`. Never put real tokens in profile files. Export the matching environment variables in the shell that runs `ccenv`:
 
 ```bash
 export CCENV_SECRET_JENKINS_API_TOKEN="demo-jenkins-token"
 export CCENV_SECRET_FIGMA_ACCESS_TOKEN="demo-figma-token"
 ```
 
-**Option B — Linux Keyring via `secret-tool` (recommended for daily local use):**
+For daily use, persist them in your shell startup file, `environment.d`, or a tool such as `direnv`. Avoid putting tokens directly on a command line, where they can end up in shell history.
 
-```bash
-uv run ccenv secret set jenkins_api_token
-uv run ccenv secret set figma_access_token
-```
-
-`secret set` prompts securely via hidden input (`getpass`) on a TTY, reads from piped `stdin`, or accepts `--value <secret>`, storing entries via `secret-tool store --label context_switcher:<name> service context_switcher key <name>`.
-
-Verify secret resolution (prints only the source — `keyring`, `env`, or `missing` — never the secret value):
+Verify resolution (prints only whether each key is present, never the secret value):
 
 ```bash
 uv run ccenv secret check devops
@@ -130,8 +121,7 @@ Commands:
 | `ccenv switch <profile> [--force]` | Switch active profile to `<profile>`, explicitly reporting outgoing files/skills removed and incoming items installed (`--force` backs up conflicting/drifted originals to `<target_dir>/.ccenv-backup/<YYYYmmddTHHMMSSZ>/` first) |
 | `ccenv deactivate [--force]` | Cleanly remove all managed files, empty managed skill directories, and `.ccenv-state.json` from `<target_dir>` while preserving unmanaged files (blocks on drift unless `--force`, which backs up drifted/untracked files to `<target_dir>/.ccenv-backup/<YYYYmmddTHHMMSSZ>/`; no-op if unmanaged) |
 | `ccenv status` | Show active profile, applied timestamp, managed skills/MCPs, and per-file SHA-256 drift status (`clean` / `modified` / `missing`) |
-| `ccenv secret set <name> [--value <secret>]` | Store a secret in the Linux keyring (`secret-tool`) from `--value`, piped `stdin`, or hidden TTY prompt |
-| `ccenv secret check <profile>` | Verify every `${SECRET:...}` key required by `<profile>` is resolvable via keyring or `CCENV_SECRET_<UPPER_NAME>` (exits `0` if all resolve, `1` if any are missing) |
+| `ccenv secret check <profile>` | Verify every `${SECRET:...}` key required by `<profile>` is present as `CCENV_SECRET_<UPPER_NAME>` (exits `0` if all resolve, `1` if any are missing) |
 
 ## Repository Layout & Profile Anatomy
 
@@ -217,7 +207,7 @@ printf '# My Local Skill\nAlways keep this file.\n' > ./.sandbox_claude/skills/m
 uv run ccenv init
 uv run ccenv init
 
-# 3. Check missing secret detection (exits 1 when neither keyring nor env provides the key)
+# 3. Check missing secret detection (exits 1 when the env var is not set)
 unset CCENV_SECRET_JENKINS_API_TOKEN CCENV_SECRET_FIGMA_ACCESS_TOKEN
 uv run ccenv secret check devops || echo "Expected exit 1: jenkins_api_token missing"
 
@@ -290,11 +280,11 @@ uv run ruff check .
 The test suite is organized into five focused modules targeting the tool's highest-risk guarantees (safety, isolation, and fail-closed switching) rather than trivial getters:
 
 - `tests/test_lifecycle.py` — End-to-end `init`, `apply`, `switch`, `status`, idempotency, global flag/env precedence, and shipped `./profiles/` validation.
-- `tests/test_models_and_state.py` — Profile schema validation, `SKILL.md` frontmatter and template parity checks, path-traversal and symlink rejection, corrupt state handling, and SHA-256 digest helpers.
+- `tests/test_models_and_state.py` — Profile schema validation, `SKILL.md` frontmatter, shipped-profile seeding parity, path-traversal and symlink rejection, corrupt state handling, and SHA-256 digest helpers.
 - `tests/test_preservation_and_drift.py` — Unmanaged file and handwritten skill preservation, collision/drift refusal vs. `--force` (including `.ccenv-backup/` snapshots and no-backup clean switches), parent-symlink escape prevention, broken-symlink target handling, and zero-skill/empty-MCP directory pruning.
-- `tests/test_secrets_and_security.py` — Fail-closed missing-secret abort (zero disk mutations), `0600` file permissions, zero secret leakage to state/profiles/stdout, and `secret-tool` keyring + env fallback resolution.
+- `tests/test_secrets_and_security.py` — Fail-closed missing-secret abort (zero disk mutations), `0600` file permissions, zero secret leakage to state/profiles/stdout, and environment-variable resolution.
 - `tests/test_xdg_diff_deactivate.py` — XDG default profile discovery and CWD independence, read-only `ccenv diff` with `mcp.json` secret redaction, and `ccenv deactivate` teardown and drift safety.
 
-All tests run strictly against isolated `pytest` `tmp_path` directories (`HOME`, `XDG_CONFIG_HOME`, env vars, and `secret-tool` are mocked per test) — they never touch `~/.claude/`, `~/.config/ccenv/`, or your real system keyring. GitHub Actions runs `uv sync`, `uv run ruff check .`, and `uv run pytest -v` on every push and pull request (see `.github/workflows/ci.yml`).
+All tests run strictly against isolated `pytest` `tmp_path` directories (`HOME`, `XDG_CONFIG_HOME`, and `CCENV_SECRET_*` variables are isolated per test) — they never touch `~/.claude/` or `~/.config/ccenv/`. GitHub Actions runs `uv sync`, `uv run ruff check .`, and `uv run pytest -v` on every push and pull request (see `.github/workflows/ci.yml`).
 
 For the architecture, state model, failure modes, and trade-offs behind `ccenv`, see [DESIGN.md](DESIGN.md).

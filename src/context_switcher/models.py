@@ -41,10 +41,6 @@ class SecretResolutionError(ContextSwitcherError):
         super().__init__(message)
 
 
-class SecretStoreError(ContextSwitcherError):
-    """Raised when storing a secret in the system keyring fails."""
-
-
 class DriftConflictError(ContextSwitcherError):
     """Raised when target directory files have local drift or unmanaged collisions."""
 

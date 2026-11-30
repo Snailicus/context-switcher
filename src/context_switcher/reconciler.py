@@ -20,7 +20,6 @@ from context_switcher.models import (
     load_profile,
 )
 from context_switcher.secrets import (
-    SecretResolver,
     extract_secret_keys,
     render_mcp_config,
     resolve_all_secrets,
@@ -362,13 +361,59 @@ def _clear_blocking_parents(target_dir: Path, rel_path: str) -> None:
             current.unlink()
 
 
+def _remove_outgoing_managed(
+    target_dir: Path,
+    old_managed_files: dict[str, str],
+    old_managed_skills: set[str],
+    *,
+    keep_files: set[str],
+    keep_skills: set[str],
+    force: bool,
+    clear_skills_root: bool,
+) -> tuple[list[str], list[str]]:
+    """Remove managed files and skills that are not in `keep_*`.
+
+    Returns ``(files_removed, skills_removed)``. Managed skills are removed
+    recursively only with ``force=True``; otherwise only empty directories are pruned.
+    """
+    files_removed: list[str] = []
+    for rel_path in sorted(set(old_managed_files) - keep_files):
+        if _has_parent_symlink(target_dir, rel_path):
+            continue
+        disk_path = target_dir / rel_path
+        if disk_path.is_symlink() or disk_path.is_file():
+            disk_path.unlink()
+            files_removed.append(rel_path)
+        elif disk_path.is_dir() and force:
+            shutil.rmtree(disk_path)
+            files_removed.append(rel_path)
+
+    skills_root = target_dir / "skills"
+    if clear_skills_root and (
+        skills_root.is_symlink() or (skills_root.exists() and not skills_root.is_dir())
+    ):
+        skills_root.unlink()
+
+    skills_removed = sorted(old_managed_skills - keep_skills)
+    for old_skill in skills_removed:
+        skill_dir = skills_root / old_skill
+        if force:
+            if skill_dir.is_symlink() or skill_dir.is_file():
+                skill_dir.unlink()
+            elif skill_dir.is_dir():
+                shutil.rmtree(skill_dir)
+        else:
+            _prune_empty_dirs_bottom_up(skill_dir)
+
+    return files_removed, skills_removed
+
+
 def apply_profile(
     profiles_dir: Path,
     target_dir: Path,
     profile_name: str,
     *,
     force: bool = False,
-    resolver: SecretResolver | None = None,
 ) -> ReconcileReport:
     """Apply a profile declaratively and atomically to `target_dir`."""
     profiles_root = Path(profiles_dir)
@@ -380,7 +425,7 @@ def apply_profile(
 
     profile = load_profile(profiles_root, profile_name)
     secret_keys = extract_secret_keys(profile.mcp_servers)
-    resolved_secrets = resolve_all_secrets(secret_keys, resolver=resolver)
+    resolved_secrets = resolve_all_secrets(secret_keys)
     mcp_json_text = render_mcp_config(profile.mcp_servers, resolved_secrets)
     planned_files = _stage_profile_files(profile, mcp_json_text)
 
@@ -417,35 +462,18 @@ def apply_profile(
     old_managed_files = old_state.managed_files if old_state is not None else {}
     old_managed_skills = set(old_state.managed_skills) if old_state is not None else set()
     new_skills = set(profile.enabled_skills)
-    removed_skills = sorted(old_managed_skills - new_skills)
 
-    files_removed: list[str] = []
-    outgoing_only_files = sorted(set(old_managed_files) - set(planned_files))
-    for rel_path in outgoing_only_files:
-        if _has_parent_symlink(target_root, rel_path):
-            continue
-        disk_path = target_root / rel_path
-        if disk_path.is_symlink() or disk_path.is_file():
-            disk_path.unlink()
-            files_removed.append(rel_path)
-        elif disk_path.is_dir() and force:
-            shutil.rmtree(disk_path)
-            files_removed.append(rel_path)
+    files_removed, removed_skills = _remove_outgoing_managed(
+        target_root,
+        old_managed_files,
+        old_managed_skills,
+        keep_files=set(planned_files),
+        keep_skills=new_skills,
+        force=force,
+        clear_skills_root=force,
+    )
 
     skills_root = target_root / "skills"
-    if force and (skills_root.is_symlink() or (skills_root.exists() and not skills_root.is_dir())):
-        skills_root.unlink()
-
-    # Clean removed outgoing skill directories.
-    for old_skill in removed_skills:
-        skill_dir = skills_root / old_skill
-        if force:
-            if skill_dir.is_symlink() or skill_dir.is_file():
-                skill_dir.unlink()
-            elif skill_dir.is_dir():
-                shutil.rmtree(skill_dir)
-        else:
-            _prune_empty_dirs_bottom_up(skill_dir)
 
     # Clean empty subdirs (and untracked files when force=True) inside retained managed skills.
     for kept_skill in sorted(old_managed_skills & new_skills):
@@ -571,8 +599,6 @@ def diff_profile(
     profiles_dir: Path,
     target_dir: Path,
     profile_name: str,
-    *,
-    resolver: SecretResolver | None = None,
 ) -> DiffReport:
     """Compare `target_dir` against `profile_name` without mutating `target_dir`."""
     profiles_root = Path(profiles_dir)
@@ -583,7 +609,7 @@ def diff_profile(
 
     profile = load_profile(profiles_root, profile_name)
     secret_keys = extract_secret_keys(profile.mcp_servers)
-    resolved_secrets = resolve_all_secrets(secret_keys, resolver=resolver)
+    resolved_secrets = resolve_all_secrets(secret_keys)
     mcp_json_text = render_mcp_config(profile.mcp_servers, resolved_secrets)
     planned_files = _stage_profile_files(profile, mcp_json_text)
 
@@ -731,37 +757,18 @@ def deactivate_profile(
         else None
     )
 
-    files_removed: list[str] = []
-    for rel_path in sorted(old_state.managed_files):
-        if _has_parent_symlink(target_root, rel_path):
-            continue
-        disk_path = target_root / rel_path
-        if disk_path.is_symlink() or disk_path.is_file():
-            disk_path.unlink()
-            files_removed.append(rel_path)
-        elif disk_path.is_dir() and force:
-            shutil.rmtree(disk_path)
-            files_removed.append(rel_path)
-
     skills_removed = sorted(set(old_state.managed_skills))
-    skills_root = target_root / "skills"
-    if (
-        force
-        and skills_removed
-        and (skills_root.is_symlink() or (skills_root.exists() and not skills_root.is_dir()))
-    ):
-        skills_root.unlink()
-    else:
-        for old_skill in skills_removed:
-            skill_dir = skills_root / old_skill
-            if force:
-                if skill_dir.is_symlink() or skill_dir.is_file():
-                    skill_dir.unlink()
-                elif skill_dir.is_dir():
-                    shutil.rmtree(skill_dir)
-            else:
-                _prune_empty_dirs_bottom_up(skill_dir)
+    files_removed, skills_removed = _remove_outgoing_managed(
+        target_root,
+        old_state.managed_files,
+        set(old_state.managed_skills),
+        keep_files=set(),
+        keep_skills=set(),
+        force=force,
+        clear_skills_root=force and bool(skills_removed),
+    )
 
+    skills_root = target_root / "skills"
     if (
         skills_root.exists()
         and not skills_root.is_symlink()
@@ -788,7 +795,6 @@ def switch_profile(
     profile_name: str,
     *,
     force: bool = False,
-    resolver: SecretResolver | None = None,
 ) -> ReconcileReport:
     """Switch the active profile in `target_dir` cleanly and atomically."""
     return apply_profile(
@@ -796,5 +802,4 @@ def switch_profile(
         target_dir=target_dir,
         profile_name=profile_name,
         force=force,
-        resolver=resolver,
     )

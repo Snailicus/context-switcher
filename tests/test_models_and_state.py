@@ -16,7 +16,7 @@ from context_switcher.models import (
     load_profile,
 )
 from context_switcher.state import STATE_FILENAME, load_state, sha256_file
-from context_switcher.templates import BUNDLED_PROFILES
+from context_switcher.templates import seed_profiles
 
 
 def test_list_profiles_missing_dir_returns_empty(tmp_path: Path) -> None:
@@ -119,30 +119,51 @@ def test_load_profile_requires_skill_md_and_frontmatter(tmp_path: Path) -> None:
     assert loaded.enabled_skills == ["demo-skill"]
 
 
-def test_shipped_profiles_and_templates_skill_frontmatter_and_parity(repo_root: Path) -> None:
-    """Shipped profiles/ and templates.py stay byte-identical and all skills have valid frontmatter."""
+def test_shipped_profiles_have_valid_skill_frontmatter(repo_root: Path) -> None:
+    """Shipped profiles/ all load and every skill declares matching name/description."""
     repo_profiles = repo_root / "profiles"
     frontmatter_re = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 
-    for profile_name, files in BUNDLED_PROFILES.items():
-        for rel_path, template_text in files.items():
+    names = list_profiles(repo_profiles)
+    assert set(names) >= {"devops", "frontend"}
+
+    for profile_name in names:
+        profile = load_profile(repo_profiles, profile_name)
+        for skill_name in profile.enabled_skills:
+            rel_path = f"skills/{skill_name}/SKILL.md"
             disk_path = repo_profiles / profile_name / rel_path
             assert disk_path.is_file(), f"Missing shipped file: {disk_path}"
             disk_text = disk_path.read_text(encoding="utf-8")
-            assert disk_text == template_text, (
-                f"Parity mismatch between profiles/{profile_name}/{rel_path} and templates.py"
-            )
 
-            if rel_path.endswith("/SKILL.md"):
-                skill_dir_name = Path(rel_path).parent.name
-                match = frontmatter_re.match(disk_text)
-                assert match is not None, f"{rel_path} missing YAML frontmatter"
-                fields: dict[str, str] = {}
-                for line in match.group(1).splitlines():
-                    key, _, value = line.partition(":")
-                    fields[key.strip()] = value.strip()
-                assert fields.get("name") == skill_dir_name
-                assert fields.get("description"), f"{rel_path} has empty description"
+            match = frontmatter_re.match(disk_text)
+            assert match is not None, f"{rel_path} missing YAML frontmatter"
+            fields: dict[str, str] = {}
+            for line in match.group(1).splitlines():
+                key, _, value = line.partition(":")
+                fields[key.strip()] = value.strip()
+            assert fields.get("name") == skill_name
+            assert fields.get("description"), f"{rel_path} has empty description"
+
+
+def test_seed_profiles_copies_shipped_examples(tmp_path: Path, repo_root: Path) -> None:
+    """init seeds byte-identical copies of the shipped profiles and is idempotent."""
+    profiles_dir = tmp_path / "seeded"
+    created, skipped = seed_profiles(profiles_dir)
+    assert created == ["devops", "frontend"]
+    assert skipped == []
+
+    for profile_name in created:
+        source_root = repo_root / "profiles" / profile_name
+        for source_file in source_root.rglob("*"):
+            if not source_file.is_file():
+                continue
+            rel_path = source_file.relative_to(source_root)
+            seeded_file = profiles_dir / profile_name / rel_path
+            assert seeded_file.read_bytes() == source_file.read_bytes()
+
+    created_again, skipped_again = seed_profiles(profiles_dir)
+    assert created_again == []
+    assert skipped_again == ["devops", "frontend"]
 
 
 def test_load_state_rejects_corrupt_json_and_unsafe_paths(tmp_path: Path) -> None:

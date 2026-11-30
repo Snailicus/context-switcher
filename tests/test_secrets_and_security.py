@@ -1,10 +1,7 @@
-"""Security, fail-closed secret resolution, permissions, and keyring tests."""
+"""Security, fail-closed secret resolution, permissions, and environment tests."""
 
 from __future__ import annotations
 
-import io
-import shutil
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,22 +11,15 @@ from context_switcher.cli import main
 from context_switcher.models import (
     ProfileValidationError,
     SecretResolutionError,
-    SecretStoreError,
     load_profile,
 )
 from context_switcher.reconciler import switch_profile
 from context_switcher.secrets import (
-    DefaultSecretResolver,
     check_profile_secrets,
     extract_secret_keys,
     render_mcp_config,
-    store_secret_in_keyring,
 )
 from context_switcher.state import STATE_FILENAME
-
-
-def _fake_which_secret_tool(cmd: str) -> str | None:
-    return "/usr/bin/secret-tool" if cmd == "secret-tool" else None
 
 
 def test_fail_closed_switch_when_secret_missing(
@@ -66,7 +56,6 @@ def test_fail_closed_switch_when_secret_missing(
         STATE_FILENAME,
     } <= set(before_hashes)
 
-    # Case 1: secret-tool unavailable (default autouse fixture) & env var unset
     rc = main(
         [
             "switch",
@@ -79,16 +68,6 @@ def test_fail_closed_switch_when_secret_missing(
     )
     assert rc != 0
     assert snapshot_hashes(target_dir) == before_hashes
-
-    # Case 2: secret-tool available on PATH but returns miss (exit code 1)
-    monkeypatch.setattr(shutil, "which", _fake_which_secret_tool)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(
-            args[0], returncode=1, stdout="", stderr=""
-        ),
-    )
 
     with pytest.raises(SecretResolutionError) as exc_info:
         switch_profile(profiles_dir, target_dir, "frontend")
@@ -151,125 +130,35 @@ def test_permissions_and_no_secret_leakage(
     assert jenkins_secret not in check_out.err
 
 
-def test_secret_check_keyring_env_and_missing(
+def test_secret_check_env_and_missing(
     sandbox_dirs: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """secret check reports keyring hit, env fallback hit, and exits non-zero when missing."""
+    """secret check reports env hits and exits non-zero when a secret is missing."""
     profiles_dir, _ = sandbox_dirs
     assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
     devops = load_profile(profiles_dir, "devops")
 
     # 1. Missing secret -> non-zero exit
-    capsys.readouterr()
-    assert check_profile_secrets(devops) == {"jenkins_api_token": None}
+    assert check_profile_secrets(devops) == {"jenkins_api_token": False}
     rc = main(["secret", "check", "devops", "--profiles-dir", str(profiles_dir)])
     assert rc != 0
     assert "jenkins_api_token" in capsys.readouterr().out
 
-    # 2. Env fallback hit -> exit 0, source == "env"
+    # 2. An empty environment variable does not count as present
+    monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "")
+    assert check_profile_secrets(devops) == {"jenkins_api_token": False}
+
+    # 3. Env hit -> exit 0, source is env, value is never printed
     monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "env-secret-val")
-    assert check_profile_secrets(devops) == {"jenkins_api_token": "env"}
+    assert check_profile_secrets(devops) == {"jenkins_api_token": True}
     capsys.readouterr()
     rc = main(["secret", "check", "devops", "--profiles-dir", str(profiles_dir)])
     assert rc == 0
     out = capsys.readouterr().out
     assert "env" in out.lower()
     assert "env-secret-val" not in out
-
-    # 3. Keyring hit takes precedence over env -> exit 0, source == "keyring"
-    monkeypatch.setattr(shutil, "which", _fake_which_secret_tool)
-
-    def fake_lookup(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        assert cmd == [
-            "secret-tool",
-            "lookup",
-            "service",
-            "context_switcher",
-            "key",
-            "jenkins_api_token",
-        ]
-        return subprocess.CompletedProcess(
-            cmd, returncode=0, stdout="keyring-secret-val\n", stderr=""
-        )
-
-    monkeypatch.setattr(subprocess, "run", fake_lookup)
-    assert check_profile_secrets(devops) == {"jenkins_api_token": "keyring"}
-    resolved = DefaultSecretResolver().resolve_with_source("jenkins_api_token")
-    assert resolved == ("keyring-secret-val", "keyring")
-
-    capsys.readouterr()
-    rc = main(["secret", "check", "devops", "--profiles-dir", str(profiles_dir)])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "keyring" in out.lower()
-    assert "keyring-secret-val" not in out
-
-
-def test_secret_set_cli_and_store_helper(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """secret set invokes secret-tool store cleanly via --value and stdin without leaking."""
-    calls: list[tuple[list[str], str | None]] = []
-
-    monkeypatch.setattr(shutil, "which", _fake_which_secret_tool)
-
-    def fake_store(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        calls.append((list(cmd), kwargs.get("input")))  # type: ignore[arg-type]
-        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_store)
-
-    # 1. Via --value flag
-    secret_val = "top-secret-from-flag"
-    rc = main(["secret", "set", "jenkins_api_token", "--value", secret_val])
-    assert rc == 0
-    captured = capsys.readouterr()
-    assert secret_val not in captured.out
-    assert secret_val not in captured.err
-    assert calls[-1] == (
-        [
-            "secret-tool",
-            "store",
-            "--label",
-            "context_switcher:jenkins_api_token",
-            "service",
-            "context_switcher",
-            "key",
-            "jenkins_api_token",
-        ],
-        secret_val,
-    )
-
-    # 2. Via piped stdin
-    stdin_secret = "top-secret-from-stdin"
-    monkeypatch.setattr("sys.stdin", io.StringIO(f"{stdin_secret}\n"))
-    rc = main(["secret", "set", "figma_access_token"])
-    assert rc == 0
-    captured = capsys.readouterr()
-    assert stdin_secret not in captured.out
-    assert stdin_secret not in captured.err
-    assert calls[-1][0][-1] == "figma_access_token"
-    assert calls[-1][1] == stdin_secret
-
-    # 3. secret-tool missing -> SecretStoreError
-    monkeypatch.setattr(shutil, "which", lambda cmd: None)
-    with pytest.raises(SecretStoreError):
-        store_secret_in_keyring("jenkins_api_token", "val")
-
-    # 4. secret-tool non-zero exit -> SecretStoreError
-    monkeypatch.setattr(shutil, "which", _fake_which_secret_tool)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda cmd, **kwargs: subprocess.CompletedProcess(
-            cmd, returncode=1, stdout="", stderr="locked"
-        ),
-    )
-    with pytest.raises(SecretStoreError):
-        store_secret_in_keyring("jenkins_api_token", "val")
 
 
 def test_secret_placeholder_extraction_rendering_and_validation() -> None:

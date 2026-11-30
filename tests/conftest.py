@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -16,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Isolate every test from the host's real HOME, XDG config, env vars, and keyring."""
+    """Isolate every test from the host's real HOME, XDG config, and CCENV_SECRET_* vars."""
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
@@ -29,14 +28,6 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         if key.startswith("CCENV_SECRET_"):
             monkeypatch.delenv(key, raising=False)
 
-    real_which = shutil.which
-
-    def safe_which(cmd: str, *args: object, **kwargs: object) -> str | None:
-        if cmd == "secret-tool":
-            return None
-        return real_which(cmd, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(shutil, "which", safe_which)
     return fake_home
 
 

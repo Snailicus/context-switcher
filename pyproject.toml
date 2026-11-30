@@ -22,6 +22,9 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/context_switcher"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"profiles" = "context_switcher/bundled_profiles"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

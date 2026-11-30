@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import os
 import sys
 from collections.abc import Sequence
@@ -15,7 +14,6 @@ from context_switcher.models import (
     DiffReport,
     DriftConflictError,
     ReconcileReport,
-    SecretResolutionError,
     StatusReport,
     list_profiles,
     load_profile,
@@ -29,7 +27,6 @@ from context_switcher.reconciler import (
 from context_switcher.secrets import (
     check_profile_secrets,
     env_var_name_for_secret,
-    store_secret_in_keyring,
 )
 from context_switcher.state import inspect_status
 from context_switcher.templates import seed_profiles
@@ -85,31 +82,29 @@ def _print_backup_notice(backup_dir: Path | None) -> None:
     print(f"Backed up {count} overwritten file(s) to {backup_dir}")
 
 
-def _print_apply_report(report: ReconcileReport) -> None:
-    print(f"Applied profile: {report.active_profile}")
-    print(f"Target directory: {report.target_dir}")
-    print(f"Previous profile: {report.previous_profile or 'none'}")
-    print(f"Skills installed: {_format_list(report.skills_installed)}")
-    if report.skills_removed:
-        print(f"Skills removed: {_format_list(report.skills_removed)}")
-    print(f"MCP servers configured: {_format_list(report.mcps_configured)}")
-    _print_path_section("Files written", report.files_written)
-    _print_path_section("Files removed", report.files_removed)
-    if report.forced_overwrites:
-        _print_path_section("Forced overwrites", report.forced_overwrites)
-    _print_backup_notice(report.backup_dir)
-
-
-def _print_switch_report(report: ReconcileReport) -> None:
+def _print_reconcile_report(report: ReconcileReport, *, switched: bool) -> None:
     previous = report.previous_profile or "none"
-    print(f"Switched profile: {previous} -> {report.active_profile}")
-    print(f"Target directory: {report.target_dir}")
-    print(f"Outgoing profile: {previous}")
-    print(f"Skills removed: {_format_list(report.skills_removed)}")
-    _print_path_section("Files removed", report.files_removed)
-    print(f"Skills installed: {_format_list(report.skills_installed)}")
-    print(f"MCP servers configured: {_format_list(report.mcps_configured)}")
-    _print_path_section("Files written", report.files_written)
+
+    if switched:
+        print(f"Switched profile: {previous} -> {report.active_profile}")
+        print(f"Target directory: {report.target_dir}")
+        print(f"Outgoing profile: {previous}")
+        print(f"Skills removed: {_format_list(report.skills_removed)}")
+        _print_path_section("Files removed", report.files_removed)
+        print(f"Skills installed: {_format_list(report.skills_installed)}")
+        print(f"MCP servers configured: {_format_list(report.mcps_configured)}")
+        _print_path_section("Files written", report.files_written)
+    else:
+        print(f"Applied profile: {report.active_profile}")
+        print(f"Target directory: {report.target_dir}")
+        print(f"Previous profile: {previous}")
+        print(f"Skills installed: {_format_list(report.skills_installed)}")
+        if report.skills_removed:
+            print(f"Skills removed: {_format_list(report.skills_removed)}")
+        print(f"MCP servers configured: {_format_list(report.mcps_configured)}")
+        _print_path_section("Files written", report.files_written)
+        _print_path_section("Files removed", report.files_removed)
+
     if report.forced_overwrites:
         _print_path_section("Forced overwrites", report.forced_overwrites)
     _print_backup_notice(report.backup_dir)
@@ -231,7 +226,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     profiles_dir = _resolve_profiles_dir(args)
     target_dir = _resolve_target_dir(args)
     report = apply_profile(profiles_dir, target_dir, args.profile, force=args.force)
-    _print_apply_report(report)
+    _print_reconcile_report(report, switched=False)
     return 0
 
 
@@ -239,7 +234,7 @@ def _cmd_switch(args: argparse.Namespace) -> int:
     profiles_dir = _resolve_profiles_dir(args)
     target_dir = _resolve_target_dir(args)
     report = switch_profile(profiles_dir, target_dir, args.profile, force=args.force)
-    _print_switch_report(report)
+    _print_reconcile_report(report, switched=True)
     return 0
 
 
@@ -267,19 +262,6 @@ def _cmd_deactivate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_secret_set(args: argparse.Namespace) -> int:
-    if args.value is not None:
-        secret_value = args.value
-    elif not sys.stdin.isatty():
-        secret_value = sys.stdin.read().rstrip("\r\n")
-    else:
-        secret_value = getpass.getpass(f"Enter secret value for '{args.name}': ")
-
-    store_secret_in_keyring(args.name, secret_value)
-    print(f"Stored secret '{args.name}' in keyring (service=context_switcher, key={args.name}).")
-    return 0
-
-
 def _cmd_secret_check(args: argparse.Namespace) -> int:
     profiles_dir = _resolve_profiles_dir(args)
     profile = load_profile(profiles_dir, args.profile)
@@ -292,15 +274,13 @@ def _cmd_secret_check(args: argparse.Namespace) -> int:
 
     print("Required secrets:")
     missing: list[str] = []
-    for key, source in results.items():
+    for key, present in results.items():
         env_var = env_var_name_for_secret(key)
-        if source == "keyring":
-            print(f"  [ok] {key}: keyring")
-        elif source == "env":
+        if present:
             print(f"  [ok] {key}: env ({env_var})")
         else:
             missing.append(key)
-            print(f"  [missing] {key}: missing (set via 'ccenv secret set {key}' or {env_var})")
+            print(f"  [missing] {key}: export {env_var}=<value>")
 
     return 1 if missing else 0
 
@@ -397,23 +377,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     secret_parser = subparsers.add_parser(
         "secret",
-        help="Manage and verify profile secrets.",
+        help="Verify profile secrets.",
         parents=[global_parser],
     )
     secret_subparsers = secret_parser.add_subparsers(dest="secret_command", required=True)
-
-    secret_set_parser = secret_subparsers.add_parser(
-        "set",
-        help="Store a secret in the system keyring via secret-tool.",
-        parents=[global_parser],
-    )
-    secret_set_parser.add_argument("name", help="Secret key name (e.g. jenkins_api_token).")
-    secret_set_parser.add_argument(
-        "--value",
-        default=None,
-        help="Secret value (if omitted, reads from stdin when piped or hidden TTY prompt).",
-    )
-    secret_set_parser.set_defaults(handler=_cmd_secret_set)
 
     secret_check_parser = secret_subparsers.add_parser(
         "check",
@@ -443,18 +410,6 @@ def _print_error(exc: ContextSwitcherError) -> None:
             )
             print(
                 f"Re-run with --force to overwrite (originals are backed up to {backup_path}).",
-                file=sys.stderr,
-            )
-    elif (
-        isinstance(exc, SecretResolutionError)
-        and exc.missing_secrets
-        and not all(key in message for key in exc.missing_secrets)
-    ):
-        print("Missing secrets:", file=sys.stderr)
-        for key in exc.missing_secrets:
-            env_var = env_var_name_for_secret(key)
-            print(
-                f"  - {key} (run 'ccenv secret set {key}' or set {env_var})",
                 file=sys.stderr,
             )
 
