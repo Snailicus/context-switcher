@@ -12,9 +12,8 @@ from context_switcher.models import (
     ProfileNotFoundError,
     ProfileValidationError,
     StateError,
-    list_profiles,
-    load_profile,
 )
+from context_switcher.profiles import list_profiles, load_profile
 from context_switcher.state import STATE_FILENAME, load_state, sha256_file
 from context_switcher.templates import seed_profiles
 
@@ -25,7 +24,7 @@ def test_list_profiles_missing_dir_returns_empty(tmp_path: Path) -> None:
 
 
 def test_load_profile_rejects_invalid_names_and_missing(tmp_path: Path) -> None:
-    """Invalid profile names raise ProfileValidationError; missing ones raise ProfileNotFoundError."""
+    """Invalid profile names raise validation errors; missing ones are not found."""
     profiles_dir = tmp_path / "profiles"
     profiles_dir.mkdir()
 
@@ -106,7 +105,9 @@ def test_load_profile_requires_skill_md_and_frontmatter(tmp_path: Path) -> None:
         load_profile(profiles_dir, "sample")
 
     # 5. Frontmatter missing name
-    skill_md.write_text("---\ndescription: Has description only.\n---\n\n# Demo\n", encoding="utf-8")
+    skill_md.write_text(
+        "---\ndescription: Has description only.\n---\n\n# Demo\n", encoding="utf-8"
+    )
     with pytest.raises(ProfileValidationError, match="name:"):
         load_profile(profiles_dir, "sample")
 

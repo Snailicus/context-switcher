@@ -11,9 +11,9 @@ from context_switcher.cli import main
 from context_switcher.models import (
     ProfileValidationError,
     SecretResolutionError,
-    load_profile,
 )
-from context_switcher.reconciler import switch_profile
+from context_switcher.profiles import load_profile
+from context_switcher.reconciler import apply_profile
 from context_switcher.secrets import (
     check_profile_secrets,
     extract_secret_keys,
@@ -70,7 +70,7 @@ def test_fail_closed_switch_when_secret_missing(
     assert snapshot_hashes(target_dir) == before_hashes
 
     with pytest.raises(SecretResolutionError) as exc_info:
-        switch_profile(profiles_dir, target_dir, "frontend")
+        apply_profile(profiles_dir, target_dir, "frontend")
     assert "figma_access_token" in exc_info.value.missing_secrets
     assert snapshot_hashes(target_dir) == before_hashes
 

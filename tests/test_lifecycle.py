@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from context_switcher.cli import main
-from context_switcher.models import list_profiles, load_profile
+from context_switcher.profiles import list_profiles, load_profile
 from context_switcher.state import STATE_FILENAME, inspect_status, load_state
 
 

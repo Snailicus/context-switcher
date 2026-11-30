@@ -12,12 +12,7 @@ import pytest
 
 from context_switcher.cli import main
 from context_switcher.models import DriftConflictError, StateError
-from context_switcher.reconciler import (
-    apply_profile,
-    deactivate_profile,
-    diff_profile,
-    switch_profile,
-)
+from context_switcher.reconciler import apply_profile, diff_profile
 from context_switcher.state import inspect_status, load_state
 
 
@@ -277,12 +272,12 @@ def test_untracked_file_inside_managed_skill_dir_blocks_switch(
 
     # Without --force: refused and extra.md preserved
     with pytest.raises(DriftConflictError):
-        switch_profile(profiles_dir, target_dir, "frontend", force=False)
+        apply_profile(profiles_dir, target_dir, "frontend", force=False)
     assert extra_file.is_file()
     assert (target_dir / "skills" / "terraform-plan" / "SKILL.md").is_file()
 
     # With --force: succeeds and cleans up the removed skill directory completely
-    report = switch_profile(profiles_dir, target_dir, "frontend", force=True)
+    report = apply_profile(profiles_dir, target_dir, "frontend", force=True)
     assert report.active_profile == "frontend"
     assert not (target_dir / "skills" / "terraform-plan").exists()
     assert not extra_file.exists()
@@ -294,7 +289,7 @@ def test_force_switch_with_symlinked_skill_dir_preserves_external_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Replacing a managed skill dir with an external symlink never deletes external files on --force."""
+    """Replacing a managed skill dir with an external symlink never deletes external files."""
     profiles_dir, target_dir = sandbox_dirs
     monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "tok-jenkins")
     monkeypatch.setenv("CCENV_SECRET_FIGMA_ACCESS_TOKEN", "tok-figma")
@@ -327,7 +322,7 @@ def test_broken_symlink_target_dir_raises_state_error_and_exits_cleanly(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A broken symlink target_dir raises StateError cleanly across apply/diff/deactivate."""
+    """A broken symlink target_dir raises StateError cleanly across apply and diff."""
     profiles_dir, _ = sandbox_dirs
     monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "tok-jenkins")
     assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
@@ -341,14 +336,9 @@ def test_broken_symlink_target_dir_raises_state_error_and_exits_cleanly(
         apply_profile(profiles_dir, broken_target, "devops")
     with pytest.raises(StateError):
         diff_profile(profiles_dir, broken_target, "devops")
-    with pytest.raises(StateError):
-        deactivate_profile(broken_target)
 
-    for argv in (
-        ["apply", "devops", "--profiles-dir", str(profiles_dir), "--target-dir", str(broken_target)],
-        ["diff", "devops", "--profiles-dir", str(profiles_dir), "--target-dir", str(broken_target)],
-        ["deactivate", "--target-dir", str(broken_target)],
-    ):
+    base = ["--profiles-dir", str(profiles_dir), "--target-dir", str(broken_target)]
+    for argv in (["apply", "devops", *base], ["diff", "devops", *base]):
         capsys.readouterr()
         rc = main(argv)
         assert rc == 1
@@ -360,7 +350,7 @@ def test_zero_skill_and_empty_mcp_profile_switch_pruning_behavior(
     sandbox_dirs: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Switching to a zero-skill/empty-MCP profile prunes empty skills/ or keeps unmanaged skills."""
+    """Switching to a zero-skill profile prunes skills/ or keeps unmanaged skills."""
     profiles_dir, target_dir = sandbox_dirs
     monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "tok-jenkins")
     assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
@@ -379,7 +369,7 @@ def test_zero_skill_and_empty_mcp_profile_switch_pruning_behavior(
 
     # Case 1: No unmanaged skills -> skills/ itself is pruned completely
     apply_profile(profiles_dir, target_dir, "devops")
-    switch_profile(profiles_dir, target_dir, "minimal")
+    apply_profile(profiles_dir, target_dir, "minimal")
     assert not (target_dir / "skills").exists()
     assert json.loads((target_dir / "mcp.json").read_text(encoding="utf-8")) == {"mcpServers": {}}
     assert inspect_status(target_dir).is_clean
@@ -391,7 +381,7 @@ def test_zero_skill_and_empty_mcp_profile_switch_pruning_behavior(
     handwritten.write_bytes(handwritten_bytes)
 
     apply_profile(profiles_dir, target_dir, "devops")
-    switch_profile(profiles_dir, target_dir, "minimal")
+    apply_profile(profiles_dir, target_dir, "minimal")
     assert not (target_dir / "skills" / "terraform-plan").exists()
     assert not (target_dir / "skills" / "jenkins-triage").exists()
     assert (target_dir / "skills").is_dir()
@@ -419,8 +409,9 @@ def test_force_apply_backs_up_preexisting_unmanaged_claude_md(
     # Without --force: DriftConflictError includes backup hint
     with pytest.raises(DriftConflictError) as exc_info:
         apply_profile(profiles_dir, target_dir, "devops", force=False)
+    backup_dir = f"{target_dir}/.ccenv-backup/"
     expected_hint = (
-        f"Re-run with --force to overwrite (originals are backed up to {target_dir}/.ccenv-backup/)."
+        f"Re-run with --force to overwrite (originals are backed up to {backup_dir})."
     )
     assert expected_hint in str(exc_info.value)
     assert not (target_dir / ".ccenv-backup").exists()
@@ -434,13 +425,11 @@ def test_force_apply_backs_up_preexisting_unmanaged_claude_md(
     assert backed_up_claude.read_bytes() == original_bytes
     assert (backed_up_claude.stat().st_mode & 0o777) == 0o640
 
-    # Backups are never tracked in state and survive switches and deactivate
+    # Backups are never tracked in state and survive later switches
     state = load_state(target_dir)
     assert state is not None
     assert all(".ccenv-backup" not in p for p in state.managed_files)
-    assert switch_profile(profiles_dir, target_dir, "frontend").backup_dir is None
-    assert backed_up_claude.read_bytes() == original_bytes
-    assert deactivate_profile(target_dir).backup_dir is None
+    assert apply_profile(profiles_dir, target_dir, "frontend").backup_dir is None
     assert backed_up_claude.read_bytes() == original_bytes
 
     # CLI prints backup notice for apply --force
@@ -463,12 +452,12 @@ def test_force_apply_backs_up_preexisting_unmanaged_claude_md(
     assert f"Backed up 1 overwritten file(s) to {target_dir}/.ccenv-backup/" in out
 
 
-def test_force_switch_and_deactivate_back_up_drifted_files(
+def test_force_switch_backs_up_drifted_files(
     sandbox_dirs: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Drifted managed files and untracked skill files are backed up on --force switch/deactivate."""
+    """Drifted managed files and untracked skill files are backed up on --force switch."""
     profiles_dir, target_dir = sandbox_dirs
     monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "tok-jenkins")
     monkeypatch.setenv("CCENV_SECRET_FIGMA_ACCESS_TOKEN", "tok-figma")
@@ -481,7 +470,7 @@ def test_force_switch_and_deactivate_back_up_drifted_files(
     (target_dir / "skills" / "terraform-plan" / "notes.md").write_bytes(untracked_skill_note)
 
     # switch --force backs up both conflicted files
-    report = switch_profile(profiles_dir, target_dir, "frontend", force=True)
+    report = apply_profile(profiles_dir, target_dir, "frontend", force=True)
     assert report.backup_dir is not None
     assert (report.backup_dir / "CLAUDE.md").read_bytes() == drifted_claude
     assert (
@@ -490,11 +479,21 @@ def test_force_switch_and_deactivate_back_up_drifted_files(
     # Unmodified files are not backed up
     assert not (report.backup_dir / "mcp.json").exists()
 
-    # deactivate --force backs up drifted CLAUDE.md and prints CLI notice
+    # A second --force switch backs up the newly drifted CLAUDE.md and prints a CLI notice
     drifted_frontend = b"# Drifted frontend CLAUDE.md\n"
     (target_dir / "CLAUDE.md").write_bytes(drifted_frontend)
     capsys.readouterr()
-    rc = main(["deactivate", "--force", "--target-dir", str(target_dir)])
+    rc = main(
+        [
+            "switch",
+            "devops",
+            "--force",
+            "--profiles-dir",
+            str(profiles_dir),
+            "--target-dir",
+            str(target_dir),
+        ]
+    )
     assert rc == 0
     out = capsys.readouterr().out
     assert f"Backed up 1 overwritten file(s) to {target_dir}/.ccenv-backup/" in out
@@ -517,11 +516,11 @@ def test_clean_switch_creates_no_backup_dir(
     assert r1.backup_dir is None
     assert not (target_dir / ".ccenv-backup").exists()
 
-    r2 = switch_profile(profiles_dir, target_dir, "frontend")
+    r2 = apply_profile(profiles_dir, target_dir, "frontend")
     assert r2.backup_dir is None
     assert not (target_dir / ".ccenv-backup").exists()
 
     # Even with force=True when there are zero conflicts, no backup dir is created
-    r3 = switch_profile(profiles_dir, target_dir, "devops", force=True)
+    r3 = apply_profile(profiles_dir, target_dir, "devops", force=True)
     assert r3.backup_dir is None
     assert not (target_dir / ".ccenv-backup").exists()

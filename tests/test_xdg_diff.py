@@ -1,4 +1,4 @@
-"""Tests for XDG default profile discovery, diff, and deactivate."""
+"""Tests for XDG default profile discovery and diff."""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ from pathlib import Path
 import pytest
 
 from context_switcher.cli import default_profiles_dir, main
-from context_switcher.models import DriftConflictError, ProfileNotFoundError, load_profile
-from context_switcher.reconciler import apply_profile, deactivate_profile, diff_profile
-from context_switcher.state import STATE_FILENAME, load_state
+from context_switcher.models import ProfileNotFoundError
+from context_switcher.profiles import load_profile
+from context_switcher.reconciler import apply_profile, diff_profile
+from context_switcher.state import load_state
 
 
 def test_xdg_default_profiles_dir_and_cwd_independence(
@@ -59,7 +60,7 @@ def test_xdg_default_falls_back_to_home_config_when_unset(
     isolated_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """When XDG_CONFIG_HOME is unset, default profiles dir falls back to $HOME/.config/ccenv/profiles."""
+    """When XDG_CONFIG_HOME is unset, default profiles dir falls back to $HOME/.config."""
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     expected = isolated_env / ".config" / "ccenv" / "profiles"
     assert default_profiles_dir() == expected
@@ -82,7 +83,7 @@ def test_diff_before_first_apply_is_read_only_and_redacts_secrets(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """diff before first apply lists additions, never creates target_dir, and never leaks secrets."""
+    """diff before first apply lists additions, creates nothing, and leaks no secrets."""
     profiles_dir, target_dir = sandbox_dirs
     jenkins_secret = "ultra-secret-jenkins-diff-001"
     monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", jenkins_secret)
@@ -263,115 +264,3 @@ def test_diff_with_manual_drift_reports_conflicts_without_mutating_disk(
     assert "drift-jenkins-tok" not in captured.out
     assert "drift-figma-tok" not in captured.out
 
-
-def test_deactivate_removes_managed_artifacts_and_preserves_unmanaged(
-    sandbox_dirs: tuple[Path, Path],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """deactivate removes managed files, managed skills, and state while preserving user files."""
-    profiles_dir, target_dir = sandbox_dirs
-    monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "deact-jenkins-tok")
-    assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
-
-    target_dir.mkdir(parents=True)
-    history_file = target_dir / "history.jsonl"
-    handwritten = target_dir / "skills" / "my-handwritten-skill" / "SKILL.md"
-    handwritten.parent.mkdir(parents=True)
-    history_bytes = b'{"session": "keep"}\n'
-    handwritten_bytes = b"# Keep My Skill\n"
-    history_file.write_bytes(history_bytes)
-    handwritten.write_bytes(handwritten_bytes)
-
-    apply_profile(profiles_dir, target_dir, "devops")
-
-    rc = main(["deactivate", "--target-dir", str(target_dir)])
-    assert rc == 0
-
-    # Managed files, managed skill dirs, and state file are gone
-    assert not (target_dir / "CLAUDE.md").exists()
-    assert not (target_dir / "mcp.json").exists()
-    assert not (target_dir / "skills" / "terraform-plan").exists()
-    assert not (target_dir / "skills" / "jenkins-triage").exists()
-    assert not (target_dir / STATE_FILENAME).exists()
-
-    # Unmanaged files and skills directory survive untouched
-    assert history_file.read_bytes() == history_bytes
-    assert handwritten.read_bytes() == handwritten_bytes
-
-
-def test_deactivate_prunes_empty_skills_dir_when_no_unmanaged_skills(
-    sandbox_dirs: tuple[Path, Path],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """deactivate prunes skills/ itself when no unmanaged sibling skills remain."""
-    profiles_dir, target_dir = sandbox_dirs
-    monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "deact-prune-tok")
-    assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
-    apply_profile(profiles_dir, target_dir, "devops")
-
-    report = deactivate_profile(target_dir)
-    assert report.deactivated_profile == "devops"
-    assert set(report.skills_removed) == {"jenkins-triage", "terraform-plan"}
-    assert not (target_dir / "skills").exists()
-    assert not (target_dir / STATE_FILENAME).exists()
-
-
-def test_deactivate_blocks_on_drift_without_force_and_succeeds_with_force(
-    sandbox_dirs: tuple[Path, Path],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Manual drift on CLAUDE.md or untracked files in managed skill dirs requires --force."""
-    profiles_dir, target_dir = sandbox_dirs
-    monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "deact-drift-tok")
-    assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
-    apply_profile(profiles_dir, target_dir, "devops")
-
-    claude_md = target_dir / "CLAUDE.md"
-    edited = claude_md.read_text(encoding="utf-8") + "\n<!-- edited locally -->\n"
-    claude_md.write_text(edited, encoding="utf-8")
-    extra_file = target_dir / "skills" / "terraform-plan" / "scratch.md"
-    extra_file.write_text("# scratch\n", encoding="utf-8")
-
-    # API refuses without force
-    with pytest.raises(DriftConflictError) as exc_info:
-        deactivate_profile(target_dir, force=False)
-    assert any("CLAUDE.md" in c for c in exc_info.value.conflicts)
-
-    # CLI refuses with exit code 1 and leaves files intact
-    rc = main(["deactivate", "--target-dir", str(target_dir)])
-    assert rc == 1
-    assert claude_md.read_text(encoding="utf-8") == edited
-    assert extra_file.is_file()
-    assert (target_dir / STATE_FILENAME).is_file()
-
-    # CLI succeeds with --force (exit code 0) and cleans everything managed
-    rc = main(["deactivate", "--force", "--target-dir", str(target_dir)])
-    assert rc == 0
-    assert not claude_md.exists()
-    assert not (target_dir / "mcp.json").exists()
-    assert not (target_dir / "skills" / "terraform-plan").exists()
-    assert not (target_dir / STATE_FILENAME).exists()
-
-
-def test_deactivate_on_unmanaged_target_is_clean_noop(
-    tmp_path: Path,
-) -> None:
-    """Running deactivate on a missing or already-unmanaged target is a clean exit-0 no-op."""
-    nonexistent = tmp_path / "never_managed"
-    report = deactivate_profile(nonexistent)
-    assert report.deactivated_profile is None
-    assert report.files_removed == []
-    assert report.skills_removed == []
-    assert not nonexistent.exists()
-
-    assert main(["deactivate", "--target-dir", str(nonexistent)]) == 0
-    assert not nonexistent.exists()
-
-    # Existing directory with only unmanaged files is also a clean no-op
-    unmanaged_dir = tmp_path / "only_unmanaged"
-    unmanaged_dir.mkdir()
-    keep = unmanaged_dir / "history.jsonl"
-    keep.write_text('{"ok": true}\n', encoding="utf-8")
-
-    assert main(["deactivate", "--target-dir", str(unmanaged_dir)]) == 0
-    assert keep.read_text(encoding="utf-8") == '{"ok": true}\n'

@@ -7,9 +7,11 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from context_switcher.constants import STATE_FILENAME
 from context_switcher.models import (
     FileDriftEntry,
     ManagedState,
@@ -18,7 +20,6 @@ from context_switcher.models import (
     is_safe_name,
 )
 
-STATE_FILENAME = ".ccenv-state.json"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _HASH_CHUNK_SIZE = 65536
 
@@ -59,14 +60,22 @@ def validate_rel_path(rel_path: str) -> PurePosixPath:
     return posix
 
 
+def iter_parent_segments(root: Path, rel_path: str) -> Iterator[Path]:
+    """Yield each parent directory path under `root` along `rel_path`."""
+    current = root
+    for part in PurePosixPath(rel_path).parts[:-1]:
+        current = current / part
+        yield current
+
+
+def has_symlink_parent(root: Path, rel_path: str) -> bool:
+    """Return True if any parent directory along `rel_path` under `root` is a symlink."""
+    return any(segment.is_symlink() for segment in iter_parent_segments(root, rel_path))
+
+
 def has_symlink_component(root: Path, rel_path: str) -> bool:
     """Return True if any path segment under `root` along `rel_path` is a symlink."""
-    current = root
-    for part in PurePosixPath(rel_path).parts:
-        current = current / part
-        if current.is_symlink():
-            return True
-    return False
+    return has_symlink_parent(root, rel_path) or (root / rel_path).is_symlink()
 
 
 def atomic_write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:

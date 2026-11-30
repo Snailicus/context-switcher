@@ -8,22 +8,16 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from context_switcher.constants import BACKUP_DIRNAME
 from context_switcher.models import (
     ContextSwitcherError,
-    DeactivateReport,
     DiffReport,
     DriftConflictError,
     ReconcileReport,
     StatusReport,
-    list_profiles,
-    load_profile,
 )
-from context_switcher.reconciler import (
-    apply_profile,
-    deactivate_profile,
-    diff_profile,
-    switch_profile,
-)
+from context_switcher.profiles import list_profiles, load_profile
+from context_switcher.reconciler import apply_profile, diff_profile
 from context_switcher.secrets import (
     check_profile_secrets,
     env_var_name_for_secret,
@@ -193,22 +187,8 @@ def _print_diff_report(report: DiffReport) -> None:
         _print_path_section("Conflicts", report.conflicts)
         print(
             "Note: apply/switch will require --force due to conflicts "
-            f"(originals are backed up to {report.target_dir}/.ccenv-backup/)."
+            f"(originals are backed up to {report.target_dir}/{BACKUP_DIRNAME}/)."
         )
-
-
-def _print_deactivate_report(report: DeactivateReport) -> None:
-    if report.deactivated_profile is None and not report.forced_overwrites:
-        print(f"No active profile in {report.target_dir}; nothing to deactivate.")
-        return
-
-    print(f"Deactivated profile: {report.deactivated_profile or 'none'}")
-    print(f"Target directory: {report.target_dir}")
-    print(f"Skills removed: {_format_list(report.skills_removed)}")
-    _print_path_section("Files removed", report.files_removed)
-    if report.forced_overwrites:
-        _print_path_section("Forced overwrites", report.forced_overwrites)
-    _print_backup_notice(report.backup_dir)
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -233,7 +213,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 def _cmd_switch(args: argparse.Namespace) -> int:
     profiles_dir = _resolve_profiles_dir(args)
     target_dir = _resolve_target_dir(args)
-    report = switch_profile(profiles_dir, target_dir, args.profile, force=args.force)
+    report = apply_profile(profiles_dir, target_dir, args.profile, force=args.force)
     _print_reconcile_report(report, switched=True)
     return 0
 
@@ -252,13 +232,6 @@ def _cmd_diff(args: argparse.Namespace) -> int:
     target_dir = _resolve_target_dir(args)
     report = diff_profile(profiles_dir, target_dir, args.profile)
     _print_diff_report(report)
-    return 0
-
-
-def _cmd_deactivate(args: argparse.Namespace) -> int:
-    target_dir = _resolve_target_dir(args)
-    report = deactivate_profile(target_dir, force=args.force)
-    _print_deactivate_report(report)
     return 0
 
 
@@ -363,18 +336,6 @@ def _build_parser() -> argparse.ArgumentParser:
     diff_parser.add_argument("profile", help="Name of the profile to diff against target.")
     diff_parser.set_defaults(handler=_cmd_diff)
 
-    deactivate_parser = subparsers.add_parser(
-        "deactivate",
-        help="Remove all managed files, skills, and state from the target directory.",
-        parents=[global_parser],
-    )
-    deactivate_parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Force removal even if managed files are drifted, corrupt, or contain untracked files.",
-    )
-    deactivate_parser.set_defaults(handler=_cmd_deactivate)
-
     secret_parser = subparsers.add_parser(
         "secret",
         help="Verify profile secrets.",
@@ -404,9 +365,9 @@ def _print_error(exc: ContextSwitcherError) -> None:
                 print(f"  - {conflict}", file=sys.stderr)
         if "--force" not in message:
             backup_path = (
-                f"{exc.target_dir}/.ccenv-backup/"
+                f"{exc.target_dir}/{BACKUP_DIRNAME}/"
                 if exc.target_dir is not None
-                else ".ccenv-backup/"
+                else f"{BACKUP_DIRNAME}/"
             )
             print(
                 f"Re-run with --force to overwrite (originals are backed up to {backup_path}).",
