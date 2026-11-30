@@ -1,0 +1,16 @@
+name = "frontend"
+description = "React + TypeScript component architecture, Figma handoff, and WCAG accessibility"
+
+[skills]
+enabled = ["react-component", "a11y-audit"]
+
+[mcp_servers.figma]
+command = "npx"
+args = ["-y", "@example/figma-mcp-server"]
+
+[mcp_servers.figma.env]
+FIGMA_ACCESS_TOKEN = "${SECRET:figma_access_token}"
+
+[mcp_servers.web-docs]
+command = "npx"
+args = ["-y", "@example/web-docs-mcp-server"]

@@ -1,0 +1,13 @@
+name = "devops"
+description = "Infrastructure as code, Terraform state safety, IAM, and Jenkins CI/CD triage"
+
+[skills]
+enabled = ["terraform-plan", "jenkins-triage"]
+
+[mcp_servers.jenkins]
+command = "npx"
+args = ["-y", "@example/jenkins-mcp-server"]
+
+[mcp_servers.jenkins.env]
+JENKINS_URL = "https://jenkins.example.internal"
+JENKINS_API_TOKEN = "${SECRET:jenkins_api_token}"
