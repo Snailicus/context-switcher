@@ -2,7 +2,7 @@
 
 ## Up-Front Choices & Scope Assumptions
 
-I built `context-switcher` in Python 3.12 using only the standard library (`tomllib`, `argparse`, `json`, `hashlib`, `difflib`, `subprocess`, `tempfile`) because it is what I write fastest and avoids runtime dependency drift.
+I built `context-switcher` in Python 3.15 using only the standard library (`tomllib`, `argparse`, `json`, `hashlib`, `difflib`, `subprocess`, `tempfile`) because it is what I write fastest and avoids runtime dependency drift.
 
 Profiles live in `${XDG_CONFIG_HOME:-~/.config}/ccenv/profiles/<name>/` (seeded by `context-switcher init`) so `context-switcher` works from any working directory. Each profile splits typed metadata (`profile.toml`) from plain Markdown (`CLAUDE.md` and `skills/<name>/SKILL.md`, where each skill requires `SKILL.md` with `name`/`description` YAML frontmatter so Claude Code can discover it). I chose file copies over symlinks because `mcp.json` needs resolved tokens that cannot sit in versioned profiles, and copying prevents edits inside `~/.claude/` from dirtying Git.
 

@@ -19,7 +19,7 @@ A minimal, zero-runtime-dependency CLI for managing versioned, switchable Claude
 ## Prerequisites
 
 - **Target OS:** Linux (built and tested on Arch Linux)
-- **Python 3.12+**
+- **Python 3.15+**
 - **[`uv`](https://docs.astral.sh/uv/)** (manages the virtualenv and CLI scripts; `context-switcher` itself uses **Python stdlib only** — zero third-party runtime dependencies; `pytest` and `ruff` are dev-only)
 - **Secrets:** supplied through `CCENV_SECRET_<UPPER_NAME>` environment variables. No keyring, daemon, or extra package is required.
 
@@ -127,7 +127,7 @@ Commands:
 
 ```text
 context_switcher/
-├── pyproject.toml                  # Python >=3.12, zero runtime deps, single context-switcher script
+├── pyproject.toml                  # Python >=3.15, zero runtime deps, single context-switcher script
 ├── profiles/                       # Browsable reference profiles (mirrored by `context-switcher init` into ~/.config/ccenv/profiles)
 │   ├── devops/
 │   │   ├── profile.toml            # Skills + jenkins MCP (${SECRET:jenkins_api_token})
