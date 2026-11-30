@@ -1,4 +1,4 @@
-"""Command-line interface for context_switcher (ccenv)."""
+"""Command-line interface for context-switcher."""
 
 from __future__ import annotations
 
@@ -304,7 +304,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     parser = argparse.ArgumentParser(
-        prog="ccenv",
+        prog="context-switcher",
         description="Switch Claude Code context profiles cleanly and safely.",
         parents=[global_parser],
     )
@@ -365,7 +365,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     deactivate_parser = subparsers.add_parser(
         "deactivate",
-        help="Remove all ccenv-managed files, skills, and state from the target directory.",
+        help="Remove all managed files, skills, and state from the target directory.",
         parents=[global_parser],
     )
     deactivate_parser.add_argument(
@@ -415,7 +415,7 @@ def _print_error(exc: ContextSwitcherError) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point for the ``ccenv`` and ``context-switcher`` CLIs."""
+    """Entry point for the ``context-switcher`` CLI."""
     parser = _build_parser()
     try:
         args = parser.parse_args(list(argv) if argv is not None else None)

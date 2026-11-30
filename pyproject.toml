@@ -5,12 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "context-switcher"
 version = "0.1.0"
-description = "Declarative, fail-closed context switcher (ccenv) for Claude Code profiles"
+description = "Declarative, fail-closed context switcher for Claude Code profiles"
 requires-python = ">=3.12"
 dependencies = []
 
 [project.scripts]
-ccenv = "context_switcher.cli:main"
 context-switcher = "context_switcher.cli:main"
 
 [dependency-groups]

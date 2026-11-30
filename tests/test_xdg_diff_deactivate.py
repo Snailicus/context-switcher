@@ -1,4 +1,4 @@
-"""Tests for XDG default profile discovery, ccenv diff, and ccenv deactivate."""
+"""Tests for XDG default profile discovery, diff, and deactivate."""
 
 from __future__ import annotations
 
@@ -31,14 +31,14 @@ def test_xdg_default_profiles_dir_and_cwd_independence(
     monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "xdg-jenkins-token")
     monkeypatch.setenv("CCENV_SECRET_FIGMA_ACCESS_TOKEN", "xdg-figma-token")
 
-    # Applying before ccenv init fails with a helpful "ccenv init" hint
+    # Applying before init fails with a helpful "context-switcher init" hint
     capsys.readouterr()
     rc = main(["apply", "devops", "--target-dir", str(target_dir)])
     assert rc != 0
     err = capsys.readouterr().err
-    assert "ccenv init" in err
+    assert "context-switcher init" in err
 
-    # ccenv init seeds $XDG_CONFIG_HOME/ccenv/profiles/{devops,frontend}
+    # init seeds $XDG_CONFIG_HOME/ccenv/profiles/{devops,frontend}
     assert main(["init"]) == 0
     assert (expected_profiles / "devops" / "profile.toml").is_file()
     assert (expected_profiles / "frontend" / "profile.toml").is_file()
@@ -69,12 +69,12 @@ def test_xdg_default_falls_back_to_home_config_when_unset(
     assert (expected / "frontend" / "profile.toml").is_file()
 
 
-def test_load_profile_missing_profiles_dir_hints_ccenv_init(tmp_path: Path) -> None:
-    """load_profile includes a 'ccenv init' hint when profiles_dir does not exist yet."""
+def test_load_profile_missing_profiles_dir_hints_init(tmp_path: Path) -> None:
+    """load_profile includes a 'context-switcher init' hint when profiles_dir is absent."""
     missing_dir = tmp_path / "no_such_profiles_dir"
     with pytest.raises(ProfileNotFoundError) as exc_info:
         load_profile(missing_dir, "devops")
-    assert "ccenv init" in str(exc_info.value)
+    assert "context-switcher init" in str(exc_info.value)
 
 
 def test_diff_before_first_apply_is_read_only_and_redacts_secrets(

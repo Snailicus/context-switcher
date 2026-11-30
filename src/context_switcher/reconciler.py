@@ -705,7 +705,7 @@ def deactivate_profile(
     *,
     force: bool = False,
 ) -> DeactivateReport:
-    """Cleanly remove all ccenv-managed files, skills, and state from `target_dir`."""
+    """Cleanly remove all managed files, skills, and state from `target_dir`."""
     target_root = Path(target_dir)
 
     if (target_root.exists() or target_root.is_symlink()) and not target_root.is_dir():

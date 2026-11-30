@@ -90,7 +90,7 @@ class ProfileSpec:
 
 @dataclass(frozen=True, slots=True)
 class ManagedState:
-    """Persisted state of files, skills, and MCP servers managed by ccenv."""
+    """Persisted state of files, skills, and MCP servers managed by context-switcher."""
 
     active_profile: str
     applied_at: str
@@ -159,7 +159,7 @@ class DeactivateReport:
 
 @dataclass(frozen=True, slots=True)
 class FileDriftEntry:
-    """Integrity status for a single ccenv-managed file."""
+    """Integrity status for a single managed file."""
 
     rel_path: str
     status: Literal["clean", "modified", "missing"]
@@ -306,7 +306,7 @@ def load_profile(profiles_dir: Path, profile_name: str) -> ProfileSpec:
         if not Path(profiles_dir).exists():
             raise ProfileNotFoundError(
                 f"Profile {profile_name!r} not found because profiles directory {profiles_dir} "
-                "does not exist yet. Run 'ccenv init' first (or pass --profiles-dir)."
+                "does not exist yet. Run 'context-switcher init' first (or pass --profiles-dir)."
             )
         raise ProfileNotFoundError(
             f"Profile {profile_name!r} not found (missing {manifest_path})."
