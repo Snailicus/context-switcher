@@ -53,17 +53,26 @@ class DriftConflictError(ContextSwitcherError):
         message: str | None = None,
         *,
         conflicts: Sequence[str] = (),
+        target_dir: Path | None = None,
     ) -> None:
         self.conflicts: list[str] = list(conflicts)
+        self.target_dir: Path | None = Path(target_dir) if target_dir is not None else None
         if message is None:
+            backup_path = (
+                f"{self.target_dir}/.ccenv-backup/"
+                if self.target_dir is not None
+                else ".ccenv-backup/"
+            )
+            hint = (
+                f"Re-run with --force to overwrite (originals are backed up to {backup_path})."
+            )
             if self.conflicts:
                 details = "; ".join(self.conflicts)
                 message = (
-                    f"Refusing to overwrite modified or unmanaged files "
-                    f"(re-run with --force to override): {details}"
+                    f"Refusing to overwrite modified or unmanaged files: {details}. {hint}"
                 )
             else:
-                message = "Drift or collision conflict detected (re-run with --force to override)."
+                message = f"Drift or collision conflict detected. {hint}"
         super().__init__(message)
 
 
@@ -108,6 +117,7 @@ class ReconcileReport:
     skills_removed: list[str]
     mcps_configured: list[str]
     forced_overwrites: list[str]
+    backup_dir: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +158,7 @@ class DeactivateReport:
     files_removed: list[str]
     skills_removed: list[str]
     forced_overwrites: list[str]
+    backup_dir: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +236,54 @@ def _validate_skill_directory(skills_root: Path, skill_name: str, profile_name: 
                     f"{skill_name!r}: {fpath}"
                 )
             regular_file_count += 1
+
+    skill_md = skill_dir / "SKILL.md"
+    if skill_md.is_symlink() or not skill_md.is_file():
+        raise ProfileValidationError(
+            f"Profile {profile_name!r}: skill {skill_name!r} is missing SKILL.md "
+            "(Claude Code requires SKILL.md to discover skills)."
+        )
+
+    try:
+        skill_text = skill_md.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ProfileValidationError(
+            f"Profile {profile_name!r}: failed to read {skill_md}: {exc}"
+        ) from exc
+
+    normalized = skill_text.replace("\r\n", "\n")
+    if not normalized.startswith("---\n"):
+        raise ProfileValidationError(
+            f"Profile {profile_name!r}: skill {skill_name!r} SKILL.md must start with "
+            "YAML frontmatter ('---') containing 'name:' and 'description:'."
+        )
+
+    header_lines: list[str] = []
+    closed = False
+    for line in normalized[4:].splitlines():
+        if line.rstrip() == "---":
+            closed = True
+            break
+        header_lines.append(line)
+
+    if not closed:
+        raise ProfileValidationError(
+            f"Profile {profile_name!r}: skill {skill_name!r} SKILL.md has unclosed "
+            "YAML frontmatter (missing closing '---')."
+        )
+
+    has_name = any(
+        line.startswith("name:") and bool(line[len("name:") :].strip()) for line in header_lines
+    )
+    has_description = any(
+        line.startswith("description:") and bool(line[len("description:") :].strip())
+        for line in header_lines
+    )
+    if not (has_name and has_description):
+        raise ProfileValidationError(
+            f"Profile {profile_name!r}: skill {skill_name!r} SKILL.md frontmatter must "
+            "include non-empty 'name:' and 'description:' lines."
+        )
 
     if regular_file_count == 0:
         raise ProfileValidationError(

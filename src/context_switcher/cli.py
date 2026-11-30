@@ -78,6 +78,13 @@ def _print_path_section(label: str, items: Sequence[str]) -> None:
         print(f"  - {item}")
 
 
+def _print_backup_notice(backup_dir: Path | None) -> None:
+    if backup_dir is None:
+        return
+    count = sum(1 for p in backup_dir.rglob("*") if p.is_file() and not p.is_symlink())
+    print(f"Backed up {count} overwritten file(s) to {backup_dir}")
+
+
 def _print_apply_report(report: ReconcileReport) -> None:
     print(f"Applied profile: {report.active_profile}")
     print(f"Target directory: {report.target_dir}")
@@ -90,6 +97,7 @@ def _print_apply_report(report: ReconcileReport) -> None:
     _print_path_section("Files removed", report.files_removed)
     if report.forced_overwrites:
         _print_path_section("Forced overwrites", report.forced_overwrites)
+    _print_backup_notice(report.backup_dir)
 
 
 def _print_switch_report(report: ReconcileReport) -> None:
@@ -104,6 +112,7 @@ def _print_switch_report(report: ReconcileReport) -> None:
     _print_path_section("Files written", report.files_written)
     if report.forced_overwrites:
         _print_path_section("Forced overwrites", report.forced_overwrites)
+    _print_backup_notice(report.backup_dir)
 
 
 def _print_status_report(
@@ -187,7 +196,10 @@ def _print_diff_report(report: DiffReport) -> None:
 
     if report.conflicts:
         _print_path_section("Conflicts", report.conflicts)
-        print("Note: apply/switch will require --force due to conflicts.")
+        print(
+            "Note: apply/switch will require --force due to conflicts "
+            f"(originals are backed up to {report.target_dir}/.ccenv-backup/)."
+        )
 
 
 def _print_deactivate_report(report: DeactivateReport) -> None:
@@ -201,6 +213,7 @@ def _print_deactivate_report(report: DeactivateReport) -> None:
     _print_path_section("Files removed", report.files_removed)
     if report.forced_overwrites:
         _print_path_section("Forced overwrites", report.forced_overwrites)
+    _print_backup_notice(report.backup_dir)
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -423,7 +436,15 @@ def _print_error(exc: ContextSwitcherError) -> None:
             for conflict in exc.conflicts:
                 print(f"  - {conflict}", file=sys.stderr)
         if "--force" not in message:
-            print("Re-run with --force to overwrite conflicting files.", file=sys.stderr)
+            backup_path = (
+                f"{exc.target_dir}/.ccenv-backup/"
+                if exc.target_dir is not None
+                else ".ccenv-backup/"
+            )
+            print(
+                f"Re-run with --force to overwrite (originals are backed up to {backup_path}).",
+                file=sys.stderr,
+            )
     elif (
         isinstance(exc, SecretResolutionError)
         and exc.missing_secrets

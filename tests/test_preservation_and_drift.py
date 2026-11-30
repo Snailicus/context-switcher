@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 from pathlib import Path
 
@@ -311,6 +313,8 @@ def test_force_switch_with_symlinked_skill_dir_preserves_external_files(
 
     report = apply_profile(profiles_dir, target_dir, "frontend", force=True)
     assert report.active_profile == "frontend"
+    assert report.backup_dir is None
+    assert not (target_dir / ".ccenv-backup").exists()
     assert not managed_skill_dir.exists()
     assert not managed_skill_dir.is_symlink()
     assert external_skill_file.read_text(encoding="utf-8") == external_content
@@ -393,3 +397,131 @@ def test_zero_skill_and_empty_mcp_profile_switch_pruning_behavior(
     assert (target_dir / "skills").is_dir()
     assert handwritten.read_bytes() == handwritten_bytes
     assert inspect_status(target_dir).is_clean
+
+
+def test_force_apply_backs_up_preexisting_unmanaged_claude_md(
+    sandbox_dirs: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Pre-existing unmanaged CLAUDE.md is backed up byte-for-byte on --force apply."""
+    profiles_dir, target_dir = sandbox_dirs
+    monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "tok-jenkins")
+    monkeypatch.setenv("CCENV_SECRET_FIGMA_ACCESS_TOKEN", "tok-figma")
+    assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
+
+    target_dir.mkdir(parents=True)
+    original_bytes = b"# My Personal CLAUDE.md\nDo not lose these notes!\n"
+    claude_md = target_dir / "CLAUDE.md"
+    claude_md.write_bytes(original_bytes)
+    os.chmod(claude_md, 0o640)
+
+    # Without --force: DriftConflictError includes backup hint
+    with pytest.raises(DriftConflictError) as exc_info:
+        apply_profile(profiles_dir, target_dir, "devops", force=False)
+    expected_hint = (
+        f"Re-run with --force to overwrite (originals are backed up to {target_dir}/.ccenv-backup/)."
+    )
+    assert expected_hint in str(exc_info.value)
+    assert not (target_dir / ".ccenv-backup").exists()
+
+    # With --force via API: backs up byte-for-byte with mode bits preserved
+    report = apply_profile(profiles_dir, target_dir, "devops", force=True)
+    assert report.backup_dir is not None
+    assert report.backup_dir.parent == target_dir / ".ccenv-backup"
+    assert re.fullmatch(r"\d{8}T\d{6}Z", report.backup_dir.name)
+    backed_up_claude = report.backup_dir / "CLAUDE.md"
+    assert backed_up_claude.read_bytes() == original_bytes
+    assert (backed_up_claude.stat().st_mode & 0o777) == 0o640
+
+    # Backups are never tracked in state and survive switches and deactivate
+    state = load_state(target_dir)
+    assert state is not None
+    assert all(".ccenv-backup" not in p for p in state.managed_files)
+    assert switch_profile(profiles_dir, target_dir, "frontend").backup_dir is None
+    assert backed_up_claude.read_bytes() == original_bytes
+    assert deactivate_profile(target_dir).backup_dir is None
+    assert backed_up_claude.read_bytes() == original_bytes
+
+    # CLI prints backup notice for apply --force
+    second_bytes = b"# Second unmanaged file\n"
+    claude_md.write_bytes(second_bytes)
+    capsys.readouterr()
+    rc = main(
+        [
+            "apply",
+            "devops",
+            "--force",
+            "--profiles-dir",
+            str(profiles_dir),
+            "--target-dir",
+            str(target_dir),
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"Backed up 1 overwritten file(s) to {target_dir}/.ccenv-backup/" in out
+
+
+def test_force_switch_and_deactivate_back_up_drifted_files(
+    sandbox_dirs: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Drifted managed files and untracked skill files are backed up on --force switch/deactivate."""
+    profiles_dir, target_dir = sandbox_dirs
+    monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "tok-jenkins")
+    monkeypatch.setenv("CCENV_SECRET_FIGMA_ACCESS_TOKEN", "tok-figma")
+    assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
+    apply_profile(profiles_dir, target_dir, "devops")
+
+    drifted_claude = b"# Drifted CLAUDE.md content\n"
+    (target_dir / "CLAUDE.md").write_bytes(drifted_claude)
+    untracked_skill_note = b"# Untracked skill note\n"
+    (target_dir / "skills" / "terraform-plan" / "notes.md").write_bytes(untracked_skill_note)
+
+    # switch --force backs up both conflicted files
+    report = switch_profile(profiles_dir, target_dir, "frontend", force=True)
+    assert report.backup_dir is not None
+    assert (report.backup_dir / "CLAUDE.md").read_bytes() == drifted_claude
+    assert (
+        report.backup_dir / "skills" / "terraform-plan" / "notes.md"
+    ).read_bytes() == untracked_skill_note
+    # Unmodified files are not backed up
+    assert not (report.backup_dir / "mcp.json").exists()
+
+    # deactivate --force backs up drifted CLAUDE.md and prints CLI notice
+    drifted_frontend = b"# Drifted frontend CLAUDE.md\n"
+    (target_dir / "CLAUDE.md").write_bytes(drifted_frontend)
+    capsys.readouterr()
+    rc = main(["deactivate", "--force", "--target-dir", str(target_dir)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"Backed up 1 overwritten file(s) to {target_dir}/.ccenv-backup/" in out
+    backups = sorted((target_dir / ".ccenv-backup").iterdir())
+    assert len(backups) == 2
+    assert (backups[-1] / "CLAUDE.md").read_bytes() == drifted_frontend
+
+
+def test_clean_switch_creates_no_backup_dir(
+    sandbox_dirs: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clean apply and switch operations with no conflicts never create .ccenv-backup."""
+    profiles_dir, target_dir = sandbox_dirs
+    monkeypatch.setenv("CCENV_SECRET_JENKINS_API_TOKEN", "tok-jenkins")
+    monkeypatch.setenv("CCENV_SECRET_FIGMA_ACCESS_TOKEN", "tok-figma")
+    assert main(["init", "--profiles-dir", str(profiles_dir)]) == 0
+
+    r1 = apply_profile(profiles_dir, target_dir, "devops")
+    assert r1.backup_dir is None
+    assert not (target_dir / ".ccenv-backup").exists()
+
+    r2 = switch_profile(profiles_dir, target_dir, "frontend")
+    assert r2.backup_dir is None
+    assert not (target_dir / ".ccenv-backup").exists()
+
+    # Even with force=True when there are zero conflicts, no backup dir is created
+    r3 = switch_profile(profiles_dir, target_dir, "devops", force=True)
+    assert r3.backup_dir is None
+    assert not (target_dir / ".ccenv-backup").exists()

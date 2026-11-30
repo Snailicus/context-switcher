@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from context_switcher.models import (
     load_profile,
 )
 from context_switcher.state import STATE_FILENAME, load_state, sha256_file
+from context_switcher.templates import BUNDLED_PROFILES
 
 
 def test_list_profiles_missing_dir_returns_empty(tmp_path: Path) -> None:
@@ -51,7 +53,10 @@ def test_load_profile_rejects_symlinks_and_missing_assets(tmp_path: Path) -> Non
     (prof / "CLAUDE.md").symlink_to(external)
     skill_dir = prof / "skills" / "s1"
     skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: s1\ndescription: Test skill.\n---\n\n# skill\n",
+        encoding="utf-8",
+    )
 
     with pytest.raises(ProfileValidationError):
         load_profile(profiles_dir, "broken")
@@ -64,6 +69,80 @@ def test_load_profile_rejects_symlinks_and_missing_assets(tmp_path: Path) -> Non
 
     with pytest.raises(ProfileValidationError):
         load_profile(profiles_dir, "broken")
+
+
+def test_load_profile_requires_skill_md_and_frontmatter(tmp_path: Path) -> None:
+    """Skills must contain SKILL.md with YAML frontmatter defining name and description."""
+    profiles_dir = tmp_path / "profiles"
+    prof = profiles_dir / "sample"
+    skill_dir = prof / "skills" / "demo-skill"
+    skill_dir.mkdir(parents=True)
+
+    (prof / "profile.toml").write_text(
+        'name = "sample"\ndescription = "test"\n[skills]\nenabled = ["demo-skill"]\n',
+        encoding="utf-8",
+    )
+    (prof / "CLAUDE.md").write_text("# Sample\n", encoding="utf-8")
+
+    # 1. Missing SKILL.md (even if another regular file exists)
+    (skill_dir / "README.md").write_text("# Not a SKILL.md\n", encoding="utf-8")
+    with pytest.raises(ProfileValidationError, match="demo-skill.*SKILL\\.md"):
+        load_profile(profiles_dir, "sample")
+
+    # 2. SKILL.md without frontmatter
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text("# Skill: Demo\nNo frontmatter here.\n", encoding="utf-8")
+    with pytest.raises(ProfileValidationError, match="frontmatter"):
+        load_profile(profiles_dir, "sample")
+
+    # 3. Unclosed frontmatter
+    skill_md.write_text("---\nname: demo-skill\ndescription: Missing close.\n", encoding="utf-8")
+    with pytest.raises(ProfileValidationError, match="unclosed"):
+        load_profile(profiles_dir, "sample")
+
+    # 4. Frontmatter missing description
+    skill_md.write_text("---\nname: demo-skill\n---\n\n# Demo\n", encoding="utf-8")
+    with pytest.raises(ProfileValidationError, match="description:"):
+        load_profile(profiles_dir, "sample")
+
+    # 5. Frontmatter missing name
+    skill_md.write_text("---\ndescription: Has description only.\n---\n\n# Demo\n", encoding="utf-8")
+    with pytest.raises(ProfileValidationError, match="name:"):
+        load_profile(profiles_dir, "sample")
+
+    # 6. Valid frontmatter succeeds
+    skill_md.write_text(
+        "---\nname: demo-skill\ndescription: Demo skill. Use when testing.\n---\n\n# Demo\n",
+        encoding="utf-8",
+    )
+    loaded = load_profile(profiles_dir, "sample")
+    assert loaded.enabled_skills == ["demo-skill"]
+
+
+def test_shipped_profiles_and_templates_skill_frontmatter_and_parity(repo_root: Path) -> None:
+    """Shipped profiles/ and templates.py stay byte-identical and all skills have valid frontmatter."""
+    repo_profiles = repo_root / "profiles"
+    frontmatter_re = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+
+    for profile_name, files in BUNDLED_PROFILES.items():
+        for rel_path, template_text in files.items():
+            disk_path = repo_profiles / profile_name / rel_path
+            assert disk_path.is_file(), f"Missing shipped file: {disk_path}"
+            disk_text = disk_path.read_text(encoding="utf-8")
+            assert disk_text == template_text, (
+                f"Parity mismatch between profiles/{profile_name}/{rel_path} and templates.py"
+            )
+
+            if rel_path.endswith("/SKILL.md"):
+                skill_dir_name = Path(rel_path).parent.name
+                match = frontmatter_re.match(disk_text)
+                assert match is not None, f"{rel_path} missing YAML frontmatter"
+                fields: dict[str, str] = {}
+                for line in match.group(1).splitlines():
+                    key, _, value = line.partition(":")
+                    fields[key.strip()] = value.strip()
+                assert fields.get("name") == skill_dir_name
+                assert fields.get("description"), f"{rel_path} has empty description"
 
 
 def test_load_state_rejects_corrupt_json_and_unsafe_paths(tmp_path: Path) -> None:

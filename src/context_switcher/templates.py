@@ -49,6 +49,11 @@ CI/CD reliability engineering.
 """
 
 DEVOPS_SKILL_TERRAFORM_PLAN = """\
+---
+name: terraform-plan
+description: Review terraform plan output for blast radius, replacements, IAM/network risk, and rollback readiness. Use when the user shares or asks about a terraform plan.
+---
+
 # Skill: Terraform Plan Review
 
 ## Purpose
@@ -71,6 +76,11 @@ changes.
 """
 
 DEVOPS_SKILL_JENKINS_TRIAGE = """\
+---
+name: jenkins-triage
+description: Diagnose failing Jenkins pipeline runs from console logs and classify code, environment, or credential root causes. Use when the user asks to investigate a failed Jenkins build or CI stage.
+---
+
 # Skill: Jenkins Pipeline Triage
 
 ## Purpose
@@ -144,6 +154,11 @@ system implementation, and accessible web interfaces.
 """
 
 FRONTEND_SKILL_REACT_COMPONENT = """\
+---
+name: react-component
+description: Design, scaffold, or review reusable React and TypeScript components aligned with Figma specs and accessible HTML semantics. Use when building or refactoring React UI components.
+---
+
 # Skill: React Component Architecture
 
 ## Purpose
@@ -165,6 +180,11 @@ and accessibility best practices.
 """
 
 FRONTEND_SKILL_A11Y_AUDIT = """\
+---
+name: a11y-audit
+description: Audit React views and UI components against WCAG 2.1 AA semantics, keyboard navigation, focus, and contrast rules. Use when reviewing UI code for accessibility issues.
+---
+
 # Skill: WCAG Accessibility Audit
 
 ## Purpose

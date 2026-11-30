@@ -1,3 +1,8 @@
+---
+name: react-component
+description: Design, scaffold, or review reusable React and TypeScript components aligned with Figma specs and accessible HTML semantics. Use when building or refactoring React UI components.
+---
+
 # Skill: React Component Architecture
 
 ## Purpose

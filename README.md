@@ -11,10 +11,10 @@ A minimal, zero-runtime-dependency CLI for managing versioned, switchable Claude
 | Path inside `<target_dir>` (`~/.claude/`) | Managed by `ccenv`? | Notes |
 | --- | --- | --- |
 | `CLAUDE.md` | Yes | Copied from `<profiles_dir>/<name>/CLAUDE.md` |
-| `skills/<profile-skill>/` | Yes | Only skill directories declared in the active profile |
+| `skills/<profile-skill>/` | Yes | Only skill directories declared in the active profile (each must include `SKILL.md` with `name`/`description` YAML frontmatter) |
 | `mcp.json` | Yes | Rendered from `profile.toml` with `${SECRET:...}` resolved; written with mode `0600` |
 | `.ccenv-state.json` | Yes | Ownership manifest (active profile, SHA-256 hashes, managed skills/MCP names — **zero secrets**) |
-| `history.jsonl`, `.credentials.json`, `skills/<your-own>/`, etc. | **No** | Untouched across `apply`, `switch`, `diff`, and `deactivate` |
+| `history.jsonl`, `.credentials.json`, `.ccenv-backup/`, `skills/<your-own>/`, etc. | **No** | Untouched across `apply`, `switch`, `diff`, and `deactivate` |
 
 ## Prerequisites
 
@@ -100,6 +100,8 @@ uv run ccenv diff devops
 uv run ccenv apply devops
 ```
 
+> **First time on a real machine:** If you already have an unmanaged `~/.claude/CLAUDE.md` (or `mcp.json`), the first `ccenv apply devops` will refuse so nothing is overwritten silently. Run `ccenv diff devops` to inspect the conflict, then run `ccenv apply devops --force` — originals are automatically copied to `~/.claude/.ccenv-backup/<YYYYmmddTHHMMSSZ>/` (and printed via `Backed up <N> overwritten file(s) to <path>`) before anything is modified. `.ccenv-backup/` is never tracked or deleted by `ccenv`.
+
 To invoke `ccenv` (or `context-switcher`) from **any** project directory without prefixing `uv run`:
 
 ```bash
@@ -124,9 +126,9 @@ Commands:
 | --- | --- |
 | `ccenv init [--force]` | Create `--profiles-dir` (default `${XDG_CONFIG_HOME:-~/.config}/ccenv/profiles`) and seed bundled `devops` and `frontend` profiles without overwriting existing profiles unless `--force` is passed |
 | `ccenv diff <profile>` | Read-only dry-run preview of applying `<profile>`: shows file add/modify/remove/unchanged counts, skill/MCP changes, unified diffs for `CLAUDE.md` and `skills/**` (redacting `mcp.json` secrets), and any drift/collision warnings without modifying disk |
-| `ccenv apply <profile> [--force]` | Validate profile, resolve secrets, check drift/collisions, and reconcile `<target_dir>` to `<profile>` |
-| `ccenv switch <profile> [--force]` | Switch active profile to `<profile>`, explicitly reporting outgoing files/skills removed and incoming items installed |
-| `ccenv deactivate [--force]` | Cleanly remove all managed files, empty managed skill directories, and `.ccenv-state.json` from `<target_dir>` while preserving unmanaged files (blocks on drift unless `--force`; no-op if unmanaged) |
+| `ccenv apply <profile> [--force]` | Validate profile, resolve secrets, check drift/collisions, and reconcile `<target_dir>` to `<profile>` (`--force` backs up conflicting/drifted originals to `<target_dir>/.ccenv-backup/<YYYYmmddTHHMMSSZ>/` first) |
+| `ccenv switch <profile> [--force]` | Switch active profile to `<profile>`, explicitly reporting outgoing files/skills removed and incoming items installed (`--force` backs up conflicting/drifted originals to `<target_dir>/.ccenv-backup/<YYYYmmddTHHMMSSZ>/` first) |
+| `ccenv deactivate [--force]` | Cleanly remove all managed files, empty managed skill directories, and `.ccenv-state.json` from `<target_dir>` while preserving unmanaged files (blocks on drift unless `--force`, which backs up drifted/untracked files to `<target_dir>/.ccenv-backup/<YYYYmmddTHHMMSSZ>/`; no-op if unmanaged) |
 | `ccenv status` | Show active profile, applied timestamp, managed skills/MCPs, and per-file SHA-256 drift status (`clean` / `modified` / `missing`) |
 | `ccenv secret set <name> [--value <secret>]` | Store a secret in the Linux keyring (`secret-tool`) from `--value`, piped `stdin`, or hidden TTY prompt |
 | `ccenv secret check <profile>` | Verify every `${SECRET:...}` key required by `<profile>` is resolvable via keyring or `CCENV_SECRET_<UPPER_NAME>` (exits `0` if all resolve, `1` if any are missing) |
@@ -176,7 +178,20 @@ args = ["-y", "@example/postgres-mcp-server"]
 DATABASE_URL = "${SECRET:backend_database_url}"
 ```
 
-Add `CLAUDE.md` and `skills/sql-review/SKILL.md` in that profile directory, then verify, preview, and switch:
+Add `CLAUDE.md` and `skills/sql-review/SKILL.md` in that profile directory. Every declared skill must provide a regular `SKILL.md` starting with YAML frontmatter containing non-empty `name` and `description` fields (which Claude Code reads to discover and trigger the skill):
+
+```markdown
+---
+name: sql-review
+description: Review SQL migrations and queries for index usage, lock risk, and rollback safety. Use when the user asks to review SQL or database migrations.
+---
+
+# Skill: SQL Review
+
+Check query plans, missing indexes, and lock duration before approving schema changes.
+```
+
+Then verify, preview, and switch:
 
 ```bash
 export CCENV_SECRET_BACKEND_DATABASE_URL="postgres://readonly@localhost:5432/app"
@@ -260,8 +275,8 @@ What you should observe on disk:
 - **Step 5:** `mcp.json` and `.ccenv-state.json` have permissions `600`; `.ccenv-state.json` lists SHA-256 hashes and `"managed_mcps": ["jenkins"]` with zero token strings.
 - **Step 6:** Missing `figma_access_token` aborts during preflight; `devops` skills and `CLAUDE.md` remain untouched and `clean`.
 - **Step 7–8:** `diff frontend` previews `CLAUDE.md` changes without leaking tokens; after `switch frontend`, `skills/terraform-plan/` and `skills/jenkins-triage/` are completely gone, `mcp.json` contains only `figma` and `web-docs` (no `jenkins`), and `history.jsonl` + `skills/my-handwritten-skill/SKILL.md` are untouched.
-- **Step 9:** `status` flags `CLAUDE.md` as `modified`, `diff devops` surfaces the drift conflict warning without modifying disk, `switch devops` refuses without `--force`, and succeeds cleanly with `--force`.
-- **Step 10:** `deactivate` deletes `CLAUDE.md`, `mcp.json`, managed skill directories, and `.ccenv-state.json` while leaving `history.jsonl` and `skills/my-handwritten-skill/SKILL.md` intact.
+- **Step 9:** `status` flags `CLAUDE.md` as `modified`, `diff devops` surfaces the drift conflict warning without modifying disk, `switch devops` refuses without `--force` (hinting that `--force` backs up originals to `.ccenv-backup/`), and `switch devops --force` backs up the drifted `CLAUDE.md` under `./.sandbox_claude/.ccenv-backup/<YYYYmmddTHHMMSSZ>/CLAUDE.md` (`Backed up 1 overwritten file(s) to ...`) before switching cleanly.
+- **Step 10:** `deactivate` deletes `CLAUDE.md`, `mcp.json`, managed skill directories, and `.ccenv-state.json` while leaving `history.jsonl`, `skills/my-handwritten-skill/SKILL.md`, and `.ccenv-backup/` intact.
 
 ## Development, Tests & CI
 
@@ -275,8 +290,8 @@ uv run ruff check .
 The test suite is organized into five focused modules targeting the tool's highest-risk guarantees (safety, isolation, and fail-closed switching) rather than trivial getters:
 
 - `tests/test_lifecycle.py` — End-to-end `init`, `apply`, `switch`, `status`, idempotency, global flag/env precedence, and shipped `./profiles/` validation.
-- `tests/test_models_and_state.py` — Profile schema validation, path-traversal and symlink rejection, corrupt state handling, and SHA-256 digest helpers.
-- `tests/test_preservation_and_drift.py` — Unmanaged file and handwritten skill preservation, collision/drift refusal vs. `--force`, parent-symlink escape prevention, broken-symlink target handling, and zero-skill/empty-MCP directory pruning.
+- `tests/test_models_and_state.py` — Profile schema validation, `SKILL.md` frontmatter and template parity checks, path-traversal and symlink rejection, corrupt state handling, and SHA-256 digest helpers.
+- `tests/test_preservation_and_drift.py` — Unmanaged file and handwritten skill preservation, collision/drift refusal vs. `--force` (including `.ccenv-backup/` snapshots and no-backup clean switches), parent-symlink escape prevention, broken-symlink target handling, and zero-skill/empty-MCP directory pruning.
 - `tests/test_secrets_and_security.py` — Fail-closed missing-secret abort (zero disk mutations), `0600` file permissions, zero secret leakage to state/profiles/stdout, and `secret-tool` keyring + env fallback resolution.
 - `tests/test_xdg_diff_deactivate.py` — XDG default profile discovery and CWD independence, read-only `ccenv diff` with `mcp.json` secret redaction, and `ccenv deactivate` teardown and drift safety.
 

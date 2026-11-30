@@ -1,3 +1,8 @@
+---
+name: terraform-plan
+description: Review terraform plan output for blast radius, replacements, IAM/network risk, and rollback readiness. Use when the user shares or asks about a terraform plan.
+---
+
 # Skill: Terraform Plan Review
 
 ## Purpose

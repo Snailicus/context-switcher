@@ -233,6 +233,126 @@ def _remove_untracked_in_managed_skill(
     _prune_empty_dirs_bottom_up(skill_dir)
 
 
+BACKUP_DIRNAME = ".ccenv-backup"
+
+
+def _backup_conflicting_files(
+    target_dir: Path,
+    old_state: ManagedState | None,
+    profile: ProfileSpec,
+    planned_files: dict[str, tuple[bytes, int]],
+) -> Path | None:
+    """Copy existing regular files that a forced operation will overwrite or remove.
+
+    Preserves relative paths and file mode bits under
+    ``<target_dir>/.ccenv-backup/<YYYYmmddTHHMMSSZ>/``. Symlinks are never followed.
+    Returns the created backup directory, or ``None`` if no regular files were backed up.
+    """
+    to_backup: set[str] = set()
+
+    def add_file_or_tree(rel_path: str) -> None:
+        if has_symlink_component(target_dir, rel_path):
+            return
+        disk_path = target_dir / rel_path
+        if disk_path.is_file():
+            to_backup.add(rel_path)
+        elif disk_path.is_dir():
+            for dirpath, dirnames, filenames in os.walk(disk_path, followlinks=False):
+                current = Path(dirpath)
+                dirnames[:] = [d for d in sorted(dirnames) if not (current / d).is_symlink()]
+                for filename in sorted(filenames):
+                    fpath = current / filename
+                    if not fpath.is_symlink() and fpath.is_file():
+                        to_backup.add(fpath.relative_to(target_dir).as_posix())
+
+    old_managed_files = old_state.managed_files if old_state is not None else {}
+    old_managed_skills = set(old_state.managed_skills) if old_state is not None else set()
+    new_skills = set(profile.enabled_skills)
+
+    # 1. Drifted (or non-file-replaced) outgoing managed files.
+    for rel_path, expected_sha in sorted(old_managed_files.items()):
+        if has_symlink_component(target_dir, rel_path):
+            continue
+        disk_path = target_dir / rel_path
+        if not disk_path.exists():
+            continue
+        if not disk_path.is_file() or sha256_file(disk_path) != expected_sha:
+            add_file_or_tree(rel_path)
+
+    # 2. Untracked files inside outgoing managed skill directories.
+    skills_dir = target_dir / "skills"
+    if old_managed_skills and not skills_dir.is_symlink():
+        if skills_dir.is_file():
+            to_backup.add("skills")
+        elif skills_dir.is_dir():
+            for old_skill in sorted(old_managed_skills):
+                skill_dir = skills_dir / old_skill
+                if skill_dir.is_symlink() or not skill_dir.exists():
+                    continue
+                if skill_dir.is_file():
+                    to_backup.add(f"skills/{old_skill}")
+                elif skill_dir.is_dir():
+                    for dirpath, dirnames, filenames in os.walk(skill_dir, followlinks=False):
+                        current = Path(dirpath)
+                        dirnames[:] = [
+                            d for d in sorted(dirnames) if not (current / d).is_symlink()
+                        ]
+                        for filename in sorted(filenames):
+                            fpath = current / filename
+                            if not fpath.is_symlink() and fpath.is_file():
+                                rel = fpath.relative_to(target_dir).as_posix()
+                                if rel not in old_managed_files:
+                                    to_backup.add(rel)
+
+    # 3. Unmanaged files/dirs colliding with incoming planned files (and blocking parent files).
+    for rel_path in sorted(planned_files):
+        current = target_dir
+        rel_parts: list[str] = []
+        for part in PurePosixPath(rel_path).parts[:-1]:
+            current = current / part
+            rel_parts.append(part)
+            if current.is_symlink():
+                break
+            if current.exists() and not current.is_dir():
+                if current.is_file():
+                    to_backup.add("/".join(rel_parts))
+                break
+        if rel_path not in old_managed_files:
+            add_file_or_tree(rel_path)
+
+    # 4. Unmanaged skill directories colliding with incoming enabled skills.
+    if new_skills and not skills_dir.is_symlink():
+        if skills_dir.is_file():
+            to_backup.add("skills")
+        elif skills_dir.is_dir():
+            for incoming_skill in sorted(new_skills - old_managed_skills):
+                add_file_or_tree(f"skills/{incoming_skill}")
+
+    if not to_backup:
+        return None
+
+    backup_root = target_dir / BACKUP_DIRNAME
+    if backup_root.is_symlink() or (backup_root.exists() and not backup_root.is_dir()):
+        raise StateError(f"Backup path exists and is not a directory: {backup_root}")
+
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    backup_dir = backup_root / stamp
+    suffix = 1
+    while backup_dir.exists() or backup_dir.is_symlink():
+        backup_dir = backup_root / f"{stamp}-{suffix}"
+        suffix += 1
+
+    backup_dir.mkdir(parents=True, exist_ok=False)
+    os.chmod(backup_dir, 0o700)
+    for rel_path in sorted(to_backup):
+        src = target_dir / rel_path
+        dst = backup_dir / rel_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    return backup_dir
+
+
 def _clear_blocking_parents(target_dir: Path, rel_path: str) -> None:
     """When force=True, remove any symlink or file blocking a parent dir along `rel_path`."""
     current = target_dir
@@ -276,7 +396,7 @@ def apply_profile(
     # Step 2: Drift & collision check (still zero disk mutations in target_dir).
     conflicts = _collect_conflicts(target_root, old_state, profile, planned_files)
     if conflicts and not force:
-        raise DriftConflictError(conflicts=conflicts)
+        raise DriftConflictError(conflicts=conflicts, target_dir=target_root)
 
     forced_overwrites: list[str] = []
     if force:
@@ -284,7 +404,14 @@ def apply_profile(
             forced_overwrites.append(corrupt_state_note)
         forced_overwrites.extend(conflicts)
 
-    # Step 3: Clean removal of outgoing managed files & atomic apply of incoming files.
+    # Step 3: Back up conflicting regular files before mutating target_dir.
+    backup_dir = (
+        _backup_conflicting_files(target_root, old_state, profile, planned_files)
+        if force and conflicts
+        else None
+    )
+
+    # Step 4: Clean removal of outgoing managed files & atomic apply of incoming files.
     target_root.mkdir(parents=True, exist_ok=True)
 
     old_managed_files = old_state.managed_files if old_state is not None else {}
@@ -383,6 +510,7 @@ def apply_profile(
         skills_removed=removed_skills,
         mcps_configured=sorted(profile.mcp_servers.keys()),
         forced_overwrites=forced_overwrites,
+        backup_dir=backup_dir,
     )
 
 
@@ -594,9 +722,14 @@ def deactivate_profile(
     )
     conflicts = _collect_conflicts(target_root, old_state, empty_profile, {})
     if conflicts and not force:
-        raise DriftConflictError(conflicts=conflicts)
+        raise DriftConflictError(conflicts=conflicts, target_dir=target_root)
 
     forced_overwrites = list(conflicts) if force else []
+    backup_dir = (
+        _backup_conflicting_files(target_root, old_state, empty_profile, {})
+        if force and conflicts
+        else None
+    )
 
     files_removed: list[str] = []
     for rel_path in sorted(old_state.managed_files):
@@ -645,6 +778,7 @@ def deactivate_profile(
         files_removed=sorted(files_removed),
         skills_removed=skills_removed,
         forced_overwrites=forced_overwrites,
+        backup_dir=backup_dir,
     )
 
 

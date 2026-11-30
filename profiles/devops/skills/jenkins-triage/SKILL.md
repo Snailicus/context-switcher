@@ -1,3 +1,8 @@
+---
+name: jenkins-triage
+description: Diagnose failing Jenkins pipeline runs from console logs and classify code, environment, or credential root causes. Use when the user asks to investigate a failed Jenkins build or CI stage.
+---
+
 # Skill: Jenkins Pipeline Triage
 
 ## Purpose

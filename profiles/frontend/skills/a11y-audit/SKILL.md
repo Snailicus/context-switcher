@@ -1,3 +1,8 @@
+---
+name: a11y-audit
+description: Audit React views and UI components against WCAG 2.1 AA semantics, keyboard navigation, focus, and contrast rules. Use when reviewing UI code for accessibility issues.
+---
+
 # Skill: WCAG Accessibility Audit
 
 ## Purpose
