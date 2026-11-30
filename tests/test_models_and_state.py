@@ -193,3 +193,79 @@ def test_sha256_file_matches_hashlib(tmp_path: Path) -> None:
     payload = b"context_switcher integrity check\n"
     sample.write_bytes(payload)
     assert sha256_file(sample) == hashlib.sha256(payload).hexdigest()
+
+
+def test_load_profile_rejects_invalid_manifest_fields(tmp_path: Path) -> None:
+    """Malformed TOML types, duplicate skills, and name mismatches are rejected."""
+    profiles_dir = tmp_path / "profiles"
+    prof = profiles_dir / "sample"
+    prof.mkdir(parents=True)
+    (prof / "CLAUDE.md").write_text("# Sample\n", encoding="utf-8")
+
+    cases = [
+        ("not valid toml [", "parse"),
+        ('name = "sample"\ndescription = 7\n', "description"),
+        ('name = "other"\ndescription = "x"\n', "does not match"),
+        ('name = "sample"\ndescription = "x"\nskills = []\n', "must be a table"),
+        (
+            'name = "sample"\ndescription = "x"\n[skills]\nenabled = "skill"\n',
+            "list",
+        ),
+        (
+            'name = "sample"\ndescription = "x"\n[skills]\nenabled = ["a", "a"]\n',
+            "duplicate",
+        ),
+        (
+            'name = "sample"\ndescription = "x"\nmcp_servers = "bad"\n',
+            "must be a table",
+        ),
+    ]
+
+    for manifest, message in cases:
+        (prof / "profile.toml").write_text(manifest, encoding="utf-8")
+        with pytest.raises(ProfileValidationError, match=message):
+            load_profile(profiles_dir, "sample")
+
+    # A missing CLAUDE.md is caught after the manifest parses.
+    (prof / "profile.toml").write_text(
+        'name = "sample"\ndescription = "x"\n', encoding="utf-8"
+    )
+    (prof / "CLAUDE.md").unlink()
+    with pytest.raises(ProfileValidationError, match="CLAUDE.md"):
+        load_profile(profiles_dir, "sample")
+
+
+def test_load_state_rejects_invalid_schema_and_entries(tmp_path: Path) -> None:
+    """Unsupported schema versions and malformed state fields raise StateError."""
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    state_path = target_dir / STATE_FILENAME
+    base = {
+        "schema_version": 1,
+        "active_profile": "devops",
+        "applied_at": "2026-01-01T00:00:00Z",
+        "managed_files": {},
+        "managed_skills": [],
+        "managed_mcps": [],
+    }
+
+    import json
+
+    def write(**overrides: object) -> None:
+        payload = base | overrides
+        state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    for overrides in (
+        {"schema_version": 2},
+        {"schema_version": True},
+        {"active_profile": "../escape"},
+        {"applied_at": ""},
+        {"managed_files": []},
+        {"managed_files": {"ok.txt": "not-a-digest"}},
+        {"managed_skills": "skill"},
+        {"managed_skills": ["bad/name"]},
+        {"managed_mcps": [1]},
+    ):
+        write(**overrides)
+        with pytest.raises(StateError):
+            load_state(target_dir)

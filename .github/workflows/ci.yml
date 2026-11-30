@@ -24,3 +24,6 @@ jobs:
 
       - name: Run pytest test suite
         run: uv run pytest -v
+
+      - name: Run 5-minute demo script
+        run: ./demo/demo.sh
